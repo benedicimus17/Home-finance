@@ -1,32 +1,68 @@
 import {
+  DEFAULT_BUDGET_RULES,
+  ENVELOPE_META,
   computeFinancialState,
-  formatEuro,
+  formatEuroCents,
   formatMonthTitle,
   formatShortMonthGenitive,
+  fromCents,
   generateCSV,
   getMonthKey,
-  round2,
-  shiftMonth
+  normalizeBudgetRules,
+  previewIncomeDistribution,
+  shiftMonth,
+  splitEuroCentsParts,
+  toCents
 } from './accounting.js';
-import { parseVoiceInput } from './parser.js';
+import {
+  extractPrimaryKeyword,
+  matchEnvelopeKey,
+  parseVoiceExpenses
+} from './parser.js';
 import { backend } from './supabaseClient.js';
+
+// Мінімалістичні тонкі SVG-іконки (без емодзі)
+const SVG_ICONS = {
+  home: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/></svg>',
+  history: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>',
+  settings: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1Z"/></svg>',
+  mic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><line x1="12" y1="18" x2="12" y2="21"/><line x1="9" y1="21" x2="15" y2="21"/></svg>',
+  wallet: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 7H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2Z"/><circle cx="16.5" cy="13" r="1.2"/></svg>',
+  cart: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="19" r="1.4"/><circle cx="17" cy="19" r="1.4"/><path d="M3 5h2l2.2 9.5a1.5 1.5 0 0 0 1.5 1.2h8.5a1.5 1.5 0 0 0 1.4-1.1L20 8H6.2"/></svg>',
+  fuel: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 20V6a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v14"/><path d="M4 20h12"/><path d="M15 9h2a2 2 0 0 1 2 2v5a1.5 1.5 0 0 1-3 0v-3h-1"/><rect x="7.5" y="7" width="5" height="4" rx="0.8"/></svg>',
+  calendar: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></svg>',
+  shield: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6l7-3Z"/></svg>',
+  x: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>'
+};
+
+const MONTH_SHORT_LIST = [
+  'Січ', 'Лют', 'Бер', 'Кві', 'Тра', 'Чер',
+  'Лип', 'Сер', 'Вер', 'Жов', 'Лис', 'Гру'
+];
 
 // --- Глобальний UI-стан ---
 const ui = {
-  activeTab: 'home',
-  selectedMonth: new Date().toISOString().slice(0, 7),
-  historyFilter: 'all', // 'all' | 'expense' | 'income' | 'goal'
-  historyWho: 'all',
+  activeTab: 'home', // 'home' | 'history' | 'obligations' | 'settings'
+  selectedMonth: todayISO().slice(0, 7),
+  historyFilter: 'all', // 'all' | 'expense' | 'income' | 'unplanned' | envelopeKey
   historyQuery: '',
-  theme: localStorage.getItem('hf_theme') || 'light',
+  pendingCascade: null, // { label, amountCents, chipsByKey }
+  pendingLaunchAction: null, // 'voice' | 'expense' | 'income' | null
   data: {
-    settings: { id: 1, initial_balance: 0, voice_mode: 'keyboard' },
+    settings: {
+      id: 1,
+      initial_balance: 0,
+      voice_mode: 'keyboard',
+      voice_lang: 'uk',
+      budget_rules: DEFAULT_BUDGET_RULES
+    },
     members: [],
     categories: [],
     recurringPayments: [],
     debts: [],
-    goals: [],
-    goalAllocations: [],
+    annualPayments: [],
+    incomeAllocations: [],
+    wordRules: [],
     transactions: []
   }
 };
@@ -42,54 +78,36 @@ function esc(str) {
 
 function todayISO() {
   const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
-
-function shiftDays(iso, delta) {
-  const [y, m, d] = iso.split('-').map(Number);
-  const dt = new Date(y, m - 1, d + delta);
-  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 }
 
 function formatHumanDate(iso) {
   const t = todayISO();
-  const yest = shiftDays(t, -1);
-  const [, m, d] = (iso || '').split('-').map(Number);
-  const months = ['січ.', 'лют.', 'бер.', 'квіт.', 'трав.', 'черв.', 'лип.', 'серп.', 'вер.', 'жовт.', 'лист.', 'груд.'];
-  const base = `${d} ${months[(m || 1) - 1]}`;
+  const [, m, d] = String(iso || '').split('-').map(Number);
+  const shortM = ['січ.', 'лют.', 'бер.', 'квіт.', 'трав.', 'черв.', 'лип.', 'серп.', 'вер.', 'жовт.', 'лист.', 'груд.'];
+  const base = `${d || 1} ${shortM[(m || 1) - 1]}`;
   if (iso === t) return `Сьогодні, ${base}`;
-  if (iso === yest) return `Вчора, ${base}`;
   return base;
 }
 
-function parseAmountInput(raw) {
-  const cleaned = String(raw ?? '').replace(/\s+/g, '').replace(',', '.');
-  const num = Number(cleaned);
-  return Number.isFinite(num) ? round2(num) : NaN;
-}
-
-function applyTheme(theme) {
-  ui.theme = theme;
-  localStorage.setItem('hf_theme', theme);
-  document.documentElement.setAttribute('data-theme', theme === 'dark' ? 'dark' : 'light');
-}
-
+let toastTimer = null;
 function showToast(msg) {
   const root = document.getElementById('toast-root');
   if (!root) return;
+  root.innerHTML = '';
   const el = document.createElement('div');
   el.className = 'toast';
   el.textContent = msg;
   root.appendChild(el);
-  setTimeout(() => el.remove(), 2600);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.remove(), 2200);
 }
 
-function getEffectiveVoiceMode() {
-  const localPref = localStorage.getItem('hf_voice_mode_pref');
-  return localPref || ui.data.settings?.voice_mode || 'keyboard';
+function hydrateStaticIcons() {
+  document.querySelectorAll('.ico-slot[data-ico]').forEach((el) => {
+    const key = el.dataset.ico;
+    if (SVG_ICONS[key]) el.innerHTML = SVG_ICONS[key];
+  });
 }
 
 function getCurrentMember() {
@@ -98,14 +116,130 @@ function getCurrentMember() {
   return ui.data.members.find((m) => m.user_id === user.id) || ui.data.members[0] || null;
 }
 
+function getActivePersonalKey() {
+  const me = getCurrentMember();
+  return (me?.income_role === 'partner' || Number(me?.slot) === 2) ? 'self_partner' : 'self_vlad';
+}
+
+function getVoiceLang() {
+  return localStorage.getItem('hf_voice_lang') || ui.data.settings?.voice_lang || 'uk';
+}
+
+function getEffectiveVoiceMode() {
+  return localStorage.getItem('hf_voice_mode_pref') || ui.data.settings?.voice_mode || 'keyboard';
+}
+
+function getLearnedRulesObj() {
+  const map = {};
+  for (const r of ui.data.wordRules || []) {
+    if (r.keyword && r.envelope_key) map[r.keyword] = r.envelope_key;
+  }
+  return map;
+}
+
+function getExpenseEnvelopeChoices(activePersonalKey = getActivePersonalKey()) {
+  const selfLabel = activePersonalKey === 'self_partner' ? 'Собі (Партнерка)' : 'Собі (Влад)';
+  return [
+    { key: 'food', label: 'Їжа', color: '#4B8B6B' },
+    { key: 'fuel', label: 'Пальне', color: '#C78338' },
+    { key: 'remaining', label: 'Лишається', color: '#1F6B48' },
+    { key: activePersonalKey, label: selfLabel, color: '#56708A' },
+    { key: 'annual', label: 'Річні', color: '#7F687E' },
+    { key: 'reserve', label: 'Запас', color: '#2F7068' }
+  ];
+}
+
+function getShortEnvelopeLabel(key) {
+  if (key === 'self_vlad') return 'Собі (Влад)';
+  if (key === 'self_partner') return 'Собі (Партнерка)';
+  return ENVELOPE_META[key]?.shortLabel || key || 'Лишається';
+}
+
+function buildRadialDialSVG(litTicks, status, totalTicks = 48) {
+  const litColor = status === 'red' ? '#F57C73' : status === 'yellow' ? '#F2B84B' : '#52DB9D';
+  const dimColor = '#3B3530';
+  const lines = [];
+  for (let i = 0; i < totalTicks; i += 1) {
+    const angle = (i / totalTicks) * Math.PI * 2 - Math.PI / 2;
+    const isMajor = i % 6 === 0;
+    const r1 = isMajor ? 92 : 96;
+    const r2 = 104;
+    const x1 = (107 + Math.cos(angle) * r1).toFixed(1);
+    const y1 = (107 + Math.sin(angle) * r1).toFixed(1);
+    const x2 = (107 + Math.cos(angle) * r2).toFixed(1);
+    const y2 = (107 + Math.sin(angle) * r2).toFixed(1);
+    const isLit = i < litTicks;
+    const stroke = isLit ? litColor : dimColor;
+    const sw = isLit ? (isMajor ? '2.4' : '1.7') : '1.3';
+    const op = isLit ? '0.95' : '0.6';
+    lines.push(`<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${stroke}" stroke-width="${sw}" stroke-linecap="round" opacity="${op}" />`);
+  }
+  return `<svg class="dial-svg" viewBox="0 0 214 214" aria-hidden="true">${lines.join('')}</svg>`;
+}
+
+const VALID_LAUNCH_ACTIONS = new Set(['voice', 'expense', 'income']);
+
+function readLaunchActionFromURL() {
+  try {
+    const action = new URLSearchParams(window.location.search).get('action');
+    if (action && VALID_LAUNCH_ACTIONS.has(action)) {
+      ui.pendingLaunchAction = action;
+    }
+  } catch {
+    ui.pendingLaunchAction = null;
+  }
+}
+
+function consumeLaunchAction() {
+  const action = ui.pendingLaunchAction;
+  if (!action) return;
+  ui.pendingLaunchAction = null;
+  try {
+    const url = new URL(window.location.href);
+    url.searchParams.delete('action');
+    window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+  } catch {
+    // Ігноруємо, якщо браузер не дозволяє змінити URL
+  }
+  if (action === 'voice') openVoiceModal({ autoFocus: true });
+  else if (action === 'expense') openExpenseModal();
+  else if (action === 'income') openIncomeModal();
+}
+
+async function copyTextToClipboard(text) {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Переходимо до резервного способу нижче
+    }
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    ta.style.pointerEvents = 'none';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 // --- ІНІЦІАЛІЗАЦІЯ ТА ЗАВАНТАЖЕННЯ ---
 async function boot() {
-  applyTheme(ui.theme);
-
+  hydrateStaticIcons();
+  readLaunchActionFromURL();
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
-
   bindGlobalEvents();
 
   if (!backend.isAuthenticated()) {
@@ -120,6 +254,7 @@ async function boot() {
     renderAll();
   }
   await syncData({ silent: Boolean(cached) });
+  if (backend.isAuthenticated()) consumeLaunchAction();
 }
 
 function showAuthScreen() {
@@ -137,7 +272,7 @@ async function syncData({ silent = false } = {}) {
     const fresh = await backend.fetchAllData();
     ui.data = fresh;
     renderAll();
-    if (!silent) showToast('Дані синхронізовано');
+    if (!silent) showToast('Дані оновлено');
   } catch (err) {
     if (!backend.isAuthenticated()) {
       showAuthScreen();
@@ -147,621 +282,679 @@ async function syncData({ silent = false } = {}) {
   }
 }
 
+// --- СПІЛЬНА ВЕРХНЯ ПАНЕЛЬ (Правка #6: іконки Історія і Налаштування) ---
+function renderTopHeader(fin, { title = null } = {}) {
+  const me = getCurrentMember();
+  const initial = (me?.display_name || 'В').trim().charAt(0).toUpperCase();
+
+  return `
+    <header class="hero-header">
+      <div class="month-nav">
+        <button type="button" class="month-nav-btn tactile" data-action="prev-month" aria-label="Попередній місяць">‹</button>
+        <span class="month-title">${esc(formatMonthTitle(fin.viewMonth))}</span>
+        <button type="button" class="month-nav-btn tactile" data-action="next-month" aria-label="Наступний місяць">›</button>
+      </div>
+      <div class="header-icons">
+        <button type="button" class="icon-btn tactile ${ui.activeTab === 'history' ? 'active' : ''}" data-tab="history" aria-label="Історія" title="Історія">
+          <span class="ico-slot">${SVG_ICONS.history}</span>
+        </button>
+        <button type="button" class="icon-btn tactile ${ui.activeTab === 'settings' ? 'active' : ''}" data-tab="settings" aria-label="Налаштування" title="Налаштування">
+          <span class="ico-slot">${SVG_ICONS.settings}</span>
+        </button>
+        <span class="user-badge" title="${esc(me?.display_name || '')}">${esc(initial)}</span>
+      </div>
+    </header>
+    ${title ? `<h1 class="subpage-title">${esc(title)}</h1>` : ''}
+  `;
+}
+
 // --- ГОЛОВНИЙ РЕНДЕР ---
 function renderAll() {
-  const fin = computeFinancialState(ui.data, ui.selectedMonth, todayISO());
   const me = getCurrentMember();
+  const fin = computeFinancialState(ui.data, ui.selectedMonth, todayISO(), me?.user_id);
 
-  document.getElementById('month-label').textContent = formatMonthTitle(ui.selectedMonth);
-  document.getElementById('current-user-pill').textContent = me ? me.display_name : 'Сім\'я';
-  document.getElementById('desktop-mode-label').textContent =
-    backend.mode === 'local' ? 'Локальний тест-режим' : 'Спільні хмарні дані (2 входи)';
+  const modeLabel = document.getElementById('desktop-mode-label');
+  if (modeLabel) {
+    modeLabel.textContent = backend.mode === 'local' ? 'Локальний режим' : 'Спільні хмарні дані';
+  }
 
-  document.querySelectorAll('[data-tab]').forEach((btn) => {
+  // Синхронізуємо активне кільце кнопки мікрофона зі світлофором
+  const statusAccent = fin.pace.status === 'red'
+    ? '#F57C73'
+    : fin.pace.status === 'yellow'
+      ? '#F2B84B'
+      : '#52DB9D';
+  document.documentElement.style.setProperty('--accent-hero', statusAccent);
+
+  document.querySelectorAll('.side-link[data-tab]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.tab === ui.activeTab);
   });
 
   const main = document.getElementById('main-view');
-  if (ui.activeTab === 'home') main.innerHTML = renderHomeTab(fin);
-  else if (ui.activeTab === 'history') main.innerHTML = renderHistoryTab(fin);
-  else if (ui.activeTab === 'obligations') main.innerHTML = renderObligationsTab(fin);
-  else if (ui.activeTab === 'goals') main.innerHTML = renderGoalsTab(fin);
-  else if (ui.activeTab === 'settings') main.innerHTML = renderSettingsTab(fin);
+  if (ui.activeTab === 'home') main.innerHTML = renderHomeView(fin);
+  else if (ui.activeTab === 'history') main.innerHTML = renderHistoryView(fin);
+  else if (ui.activeTab === 'obligations') main.innerHTML = renderObligationsView(fin);
+  else if (ui.activeTab === 'settings') main.innerHTML = renderSettingsView(fin);
+
+  if (ui.activeTab === 'home' && ui.pendingCascade) {
+    const cascadeData = ui.pendingCascade;
+    ui.pendingCascade = null;
+    playMoneyCascade(cascadeData);
+  }
 }
 
-// --- 1. ГОЛОВНИЙ ЕКРАН (ТОЧНО ЗА МАКЕТОМ) ---
-function renderHomeTab(fin) {
-  const prevShort = formatShortMonthGenitive(fin.prevMonth);
-  const viewShort = formatShortMonthGenitive(fin.viewMonth);
+// --- 1. ГОЛОВНИЙ ЕКРАН (V4 + усі 9 правок) ---
+function renderHomeView(fin) {
+  const parts = splitEuroCentsParts(fin.remainingCents, { forceDecimals: true });
+  const isLongNumber = `${parts.sign}${parts.wholeStr}`.length >= 6;
+  const heroIntSizeStyle = isLongNumber ? 'font-size:32px;' : '';
 
-  const incDiffText = fin.prevMonthIncome === 0 && fin.monthIncome === 0
-    ? `0 € у ${prevShort}`
-    : `${fin.incomeDiffPrev >= 0 ? '+' : ''}${formatEuro(fin.incomeDiffPrev)} до ${prevShort}`;
+  // Правка #4: рівно 1 рядок під цифрою — слово стану і сума на день
+  const paceLine = `${fin.pace.label} · ${formatEuroCents(fin.pace.perDayCents)} / день`;
 
-  let expSubParts = [];
-  if (fin.prevMonthExpense > 0 || fin.monthExpense > 0) {
-    expSubParts.push(`${fin.expenseDiffPrev >= 0 ? '+' : ''}${formatEuro(fin.expenseDiffPrev)} до ${prevShort}`);
-  }
-  if (fin.monthDebtExpense > 0) expSubParts.push(`борги ${formatEuro(fin.monthDebtExpense)}`);
-  if (fin.monthGoalExpense > 0) expSubParts.push(`із цілей ${formatEuro(fin.monthGoalExpense)}`);
-
-  const localBanner = backend.mode === 'local'
-    ? `<div class="card" style="padding:12px 14px;background:var(--primary-soft);border-color:var(--primary);">
-        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;">
-          <div style="font-size:13px;font-weight:600;">🧪 Локальний тестовий режим (дані лише на цьому пристрої)</div>
-          <div style="display:flex;gap:6px;flex-wrap:wrap;">
-            <button type="button" class="btn btn-sm" data-action="load-spec-step1">ТЕСТ Крок 1 (700 €)</button>
-            <button type="button" class="btn btn-sm" data-action="load-spec-step2">ТЕСТ Крок 2 (Квиток −150 €)</button>
-            <button type="button" class="btn btn-sm" data-action="logout">Вийти в Хмару</button>
+  const envelopesHTML = fin.homeEnvelopes.map((env) => {
+    const barColor = env.isOverspend ? '#B42318' : env.color;
+    return `
+      <div class="env-row" data-action="filter-by-envelope" data-env="${esc(env.key)}" role="button" tabindex="0">
+        <div class="env-row-icon" style="background:${env.color}20;color:${env.color};">
+          ${SVG_ICONS[env.icon] || SVG_ICONS.wallet}
+        </div>
+        <div class="env-row-body">
+          <div class="env-row-top">
+            <span class="env-name">${esc(env.label)}</span>
+            <div class="env-right tabular">
+              <span class="env-plus-chip" data-cascade-chip="${esc(env.key)}"></span>
+              <span class="env-val ${env.isOverspend ? 'overspend' : ''}">${esc(env.displayText)}</span>
+            </div>
+          </div>
+          <div class="bar-track">
+            <div class="bar-fill" data-cascade-bar="${esc(env.key)}" style="width:${env.progressPct}%;background:${barColor};"></div>
           </div>
         </div>
-      </div>`
+      </div>
+    `;
+  }).join('');
+
+  // Правки #1 і #2: найближчий (або прострочений) платіж, ніколи не обрізати, кнопка «Оплатити» → «✓»
+  const np = fin.nearestPayment;
+  let billHTML = '';
+  if (np) {
+    const isOverdue = Boolean(np.isOverdue);
+    const isPaid = Boolean(np.paid) && !isOverdue;
+    const kicker = isOverdue ? `Прострочено · ${np.dateLabel}` : `Найближчий платіж · ${np.dateLabel}`;
+    billHTML = `
+      <div class="nearest-bill-row ${isOverdue ? 'overdue' : ''}" data-nearest-bill>
+        <div class="bill-info">
+          <div class="bill-kicker">${esc(kicker)}</div>
+          <div class="bill-main-text tabular">${esc(np.name)} · ${esc(formatEuroCents(np.amountCents))}</div>
+        </div>
+        ${isPaid
+          ? '<span class="bill-paid-mark" aria-label="Оплачено">✓</span>'
+          : `<button type="button" class="bill-pay-btn tactile" data-action="pay-bill" data-kind="${esc(np.kind)}" data-id="${esc(np.id)}" data-month="${esc(np.billingMonth)}" data-amt-cents="${np.amountCents}">Оплатити</button>`}
+      </div>
+    `;
+  } else {
+    billHTML = `
+      <div class="nearest-bill-row">
+        <div class="bill-info">
+          <div class="bill-kicker">Найближчий платіж</div>
+          <div class="bill-main-text">Усі платежі закрито або ще не додані</div>
+        </div>
+        <button type="button" class="bill-pay-btn tactile" data-tab="obligations">Відкрити</button>
+      </div>
+    `;
+  }
+
+  // Нижче першого екрана (прокрутка): тиждень, попередження за 2 міс., незаплановане за місяць
+  const prevShort = formatShortMonthGenitive(fin.prevMonth);
+  const unplannedCountText = fin.unplannedThisMonth.count === 1
+    ? '1 покупка'
+    : `${fin.unplannedThisMonth.count} покупок`;
+  const prevUnplannedText = `${fin.unplannedPrevMonth.count} · ${formatEuroCents(fin.unplannedPrevMonth.totalCents)}`;
+
+  const warningsHTML = fin.annualWarnings.map((w) => `
+    <div class="info-card warn">
+      <div style="font-size:13px;font-weight:700;">Попередження: ${esc(w.name)} (${esc(w.dueLabel)})</div>
+      <div style="font-size:12.5px;margin-top:2px;" class="tabular">
+        Потрібно ${esc(formatEuroCents(w.amountCents))} · не вистачить ${esc(formatEuroCents(w.shortfallCents))}
+      </div>
+    </div>
+  `).join('');
+
+  const travelHint = fin.travelExcessCents > 0
+    ? `<div class="sub-stat tabular">Понад запас 1 000 € накопичено на подорож: <b>${esc(formatEuroCents(fin.travelExcessCents))}</b></div>`
     : '';
 
-  const remindersHTML = fin.reminders.length > 0
-    ? `<div class="list-stack">
-        ${fin.reminders.map((r) => `
-          <div class="reminder-card ${r.isUrgent ? 'urgent' : ''}">
-            <div style="min-width:0;">
-              <div style="font-weight:700;font-size:14px;" class="tabular">
-                🔔 ${esc(r.name)} · ${formatEuro(r.amount)}
-              </div>
-              <div style="font-size:12px;color:var(--muted);">
-                ${r.kind === 'debt' ? 'Платіж за боргом' : 'Обов\'язковий платіж'} · ${r.dueDay}-ге число місяця
-              </div>
-            </div>
-            <button
-              type="button"
-              class="btn btn-primary btn-sm"
-              data-action="mark-paid-modal"
-              data-kind="${r.kind}"
-              data-id="${r.id}"
-            >Сплачено</button>
-          </div>
-        `).join('')}
-      </div>`
+  const futureHint = fin.futureIncomeCents > 0
+    ? `<div class="info-card">
+         <div class="week-row">
+           <span class="week-label">Запланований дохід (ще не діє)</span>
+           <span class="week-val tabular" style="font-size:15px;">${esc(formatEuroCents(fin.futureIncomeCents))}</span>
+         </div>
+       </div>`
     : '';
 
-  const top5HTML = fin.top5Categories.length > 0
-    ? `<div class="list-stack" style="gap:10px;">
-        ${fin.top5Categories.map((c) => `
-          <div>
-            <div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:4px;" class="tabular">
-              <span style="font-weight:600;">${esc(c.icon)} ${esc(c.name)}</span>
-              <span style="font-weight:700;">${formatEuro(c.amount)}</span>
-            </div>
-            <div class="bar-track">
-              <div class="bar-fill" style="width:${c.barPct}%;"></div>
-            </div>
-          </div>
-        `).join('')}
-      </div>`
-    : `<div style="font-size:13px;color:var(--muted);">У цьому місяці ще немає витрат. Натисніть «+», щоб додати запис за 5 секунд.</div>`;
-
-  const goalsHTML = fin.goalsComputed.length > 0
-    ? `<div class="list-stack" style="gap:12px;">
-        ${fin.goalsComputed.map((g) => `
-          <div style="padding:10px 12px;border-radius:13px;background:var(--surface-2);">
-            <div style="display:flex;justify-content:space-between;align-items:center;font-size:14px;margin-bottom:6px;" class="tabular">
-              <span style="font-weight:700;">${esc(g.icon)} ${esc(g.name)}</span>
-              <span style="font-weight:700;">${formatEuro(g.savedAmount)} / ${formatEuro(g.targetAmount)}</span>
-            </div>
-            <div class="bar-track" style="background:var(--surface);">
-              <div class="bar-fill" style="width:${g.progressPct}%;"></div>
-            </div>
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px;font-size:12px;color:var(--muted);">
-              <span>
-                ${g.remainingToSave <= 0
-                  ? '✓ Ціль зібрано!'
-                  : g.monthlyNeeded > 0
-                    ? `Відкладати: <b style="color:var(--text);">${formatEuro(g.monthlyNeeded)}/міс</b>`
-                    : `Залишилось: ${formatEuro(g.remainingToSave)}`}
-              </span>
-              <button type="button" class="mini-btn" style="height:28px;" data-action="quick-goal-alloc" data-goal-id="${g.id}">+ Відкласти</button>
-            </div>
-          </div>
-        `).join('')}
-      </div>`
-    : `<div style="font-size:13px;color:var(--muted);">Цілей ще немає (подушка, подорож, покупка).</div>`;
-
-  const debtsHTML = fin.debtsComputed.length > 0
-    ? `<div class="list-stack" style="gap:10px;">
-        ${fin.debtsComputed.map((d) => `
-          <div style="padding:10px 12px;border-radius:13px;background:var(--surface-2);display:flex;justify-content:space-between;align-items:center;gap:8px;">
-            <div style="min-width:0;">
-              <div style="font-weight:700;font-size:14px;">🏦 ${esc(d.name)}</div>
-              <div style="font-size:12px;color:var(--muted);" class="tabular">
-                Залишок: <b style="color:var(--text);">${formatEuro(d.remaining_amount)}</b> · ${formatEuro(d.monthly_payment)}/міс${d.interest_rate ? ` · ${d.interest_rate}%` : ''}
-              </div>
-            </div>
-            <div>
-              ${d.paidCurrent
-                ? `<span style="font-size:12px;font-weight:700;color:var(--green);">✓ Сплачено</span>`
-                : d.remaining_amount > 0
-                  ? `<button type="button" class="btn btn-sm btn-primary" data-action="mark-paid-modal" data-kind="debt" data-id="${d.id}">Сплачено</button>`
-                  : `<span style="font-size:12px;color:var(--green);">Закрито</span>`}
-            </div>
-          </div>
-        `).join('')}
-      </div>`
-    : `<div style="font-size:13px;color:var(--muted);">Активних боргів немає.</div>`;
+  const moreActionableHTML = fin.actionablePayments.length > 1
+    ? `<button type="button" class="btn btn-sand btn-sm btn-block" data-tab="obligations">
+         Усі платежі, борги й річні (${fin.actionablePayments.length} до оплати)
+       </button>`
+    : `<button type="button" class="btn btn-sand btn-sm btn-block" data-tab="obligations">
+         Платежі, борги й річні
+       </button>`;
 
   return `
-    ${localBanner}
+    <section class="home-fold">
+      <div class="hero-zone" id="hero-zone">
+        <div class="hero-aura status-${fin.pace.status}"></div>
 
-    <!-- ГОЛОВНА ЦИФРА: МОЖНА ВИТРАТИТИ -->
-    <section class="card hero-card">
-      <div class="hero-eyebrow">Можна витратити</div>
-      <div class="hero-number tabular ${fin.availableToSpend < 0 ? 'negative' : ''}">
-        ${formatEuro(fin.availableToSpend)}
-      </div>
-      <div class="hero-formula tabular">
-        <div>
-          <div class="formula-label">На рахунку</div>
-          <div class="formula-val">${formatEuro(fin.accountBalance)}</div>
+        <svg id="flow-svg" class="flow-svg" viewBox="0 0 375 278" fill="none" aria-hidden="true">
+          <path class="flow-path" d="M187 96 C187 160, 74 196, 62 278" stroke="#56708A" stroke-width="2.1" stroke-linecap="round"/>
+          <path class="flow-path" d="M187 96 C187 164, 130 202, 122 278" stroke="#4B8B6B" stroke-width="2.1" stroke-linecap="round" style="animation-delay:60ms"/>
+          <path class="flow-path" d="M187 96 C187 170, 187 208, 187 278" stroke="#C78338" stroke-width="2.2" stroke-linecap="round" style="animation-delay:120ms"/>
+          <path class="flow-path" d="M187 96 C187 164, 244 202, 252 278" stroke="#7F687E" stroke-width="2.1" stroke-linecap="round" style="animation-delay:180ms"/>
+          <path class="flow-path" d="M187 96 C187 160, 300 196, 312 278" stroke="#52DB9D" stroke-width="2.2" stroke-linecap="round" style="animation-delay:240ms"/>
+        </svg>
+
+        ${renderTopHeader(fin)}
+
+        <div id="cascade-pill" class="cascade-pill tabular"></div>
+
+        <div class="dial-wrap" id="dial-wrap">
+          ${buildRadialDialSVG(fin.dial.litTicks, fin.pace.status, 48)}
+          <div class="dial-center">
+            <div class="hero-eyebrow">Лишається на місяць</div>
+            <div class="hero-number status-${fin.pace.status} tabular" id="hero-balance-value" data-dial-lit="${fin.dial.litTicks}" data-dial-pct="${fin.dial.pct}">
+              <span class="hero-int" style="${heroIntSizeStyle}">${esc(parts.sign + parts.wholeStr)}</span><span class="hero-dec">${esc(parts.decStr)}</span>
+            </div>
+            <div class="hero-pace-line status-${fin.pace.status} tabular">${esc(paceLine)}</div>
+          </div>
         </div>
-        <div>
-          <div class="formula-label">У цілях</div>
-          <div class="formula-val">${fin.totalGoalsSaved > 0 ? '−' + formatEuro(fin.totalGoalsSaved) : '0 €'}</div>
+      </div>
+
+      <div class="oat-sheet">
+        <div class="sheet-section-head">
+          <h2 class="sheet-title">Конверти</h2>
+          <button type="button" class="sheet-link" data-tab="obligations">Фіксовані й борги</button>
         </div>
-        <div>
-          <div class="formula-label">Ще сплатити</div>
-          <div class="formula-val">${fin.totalUnpaidThisMonth > 0 ? '−' + formatEuro(fin.totalUnpaidThisMonth) : '0 €'}</div>
+
+        <div class="env-list">
+          ${envelopesHTML}
+        </div>
+
+        <div class="sheet-divider"></div>
+
+        ${billHTML}
+
+        <div class="dock-spacer"></div>
+      </div>
+    </section>
+
+    <section class="below-fold">
+      <div class="info-card">
+        <div class="week-row">
+          <span class="week-label">На цей тиждень</span>
+          <span class="week-val tabular">${esc(formatEuroCents(fin.pace.perWeekCents))}</span>
+        </div>
+        <div class="sub-stat tabular">
+          До кінця місяця лишилось днів: ${fin.pace.daysLeft} · Циферблат: ${fin.dial.pct}% (${fin.dial.litTicks}/48)
+        </div>
+        ${travelHint}
+      </div>
+
+      ${warningsHTML}
+
+      <div class="info-card">
+        <div class="week-row">
+          <span class="week-label">Незаплановане за місяць</span>
+          <span class="week-val tabular" id="unplanned-summary-val">${esc(formatEuroCents(fin.unplannedThisMonth.totalCents))}</span>
+        </div>
+        <div class="sub-stat tabular" id="unplanned-summary-meta">
+          ${esc(unplannedCountText)} · у ${esc(prevShort)}: ${esc(prevUnplannedText)}
         </div>
       </div>
-    </section>
 
-    ${remindersHTML}
+      ${futureHint}
 
-    <!-- ПРИЙШЛО / ПІШЛО ЗА МІСЯЦЬ -->
-    <section class="two-col">
-      <div class="card" style="padding:14px;">
-        <div class="stat-label">Прийшло за ${viewShort}</div>
-        <div class="stat-val tabular" style="color:var(--green);">${formatEuro(fin.monthIncome, { showPlus: true })}</div>
-        <div class="stat-sub tabular">${esc(incDiffText)}</div>
-      </div>
-      <div class="card" style="padding:14px;">
-        <div class="stat-label">Пішло за ${viewShort}</div>
-        <div class="stat-val tabular">${fin.monthExpense > 0 ? '−' + formatEuro(fin.monthExpense) : '0 €'}</div>
-        <div class="stat-sub tabular">${esc(expSubParts.join(' · ') || `0 € у ${prevShort}`)}</div>
-      </div>
-    </section>
-
-    <!-- ТОП-5 КАТЕГОРІЙ ВИТРАТ -->
-    <section class="card">
-      <div class="section-head">
-        <h2 class="section-title">Топ-5 категорій витрат</h2>
-        <button type="button" class="mini-btn" style="height:28px;" data-tab="history">Усі записи →</button>
-      </div>
-      ${top5HTML}
-    </section>
-
-    <!-- ПРОГРЕС ЦІЛЕЙ -->
-    <section class="card">
-      <div class="section-head">
-        <h2 class="section-title">Цілі · відкладено ${formatEuro(fin.totalGoalsSaved)}</h2>
-        <button type="button" class="mini-btn" style="height:28px;" data-tab="goals">Керувати →</button>
-      </div>
-      ${goalsHTML}
-    </section>
-
-    <!-- ЗАЛИШОК БОРГІВ -->
-    <section class="card">
-      <div class="section-head">
-        <h2 class="section-title">Борги · залишок ${formatEuro(fin.totalDebtRemaining)}</h2>
-        <button type="button" class="mini-btn" style="height:28px;" data-tab="obligations">Керувати →</button>
-      </div>
-      ${debtsHTML}
+      ${moreActionableHTML}
     </section>
   `;
 }
 
-// --- 2. ІСТОРІЯ ЗАПИСІВ (ЗМІНА ТА ВИДАЛЕННЯ В 1 ДОТИК) ---
-function renderHistoryTab() {
-  const catMap = new Map(ui.data.categories.map((c) => [c.id, c]));
-  const memMap = new Map(ui.data.members.map((m) => [m.user_id, m.display_name]));
-  const goalMap = new Map(ui.data.goals.map((g) => [g.id, g]));
+// Характерна анімація «розльоту грошей» (без службових написів і без зеленої плашки!)
+function playMoneyCascade({ label, chipsByKey }) {
+  const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const pill = document.getElementById('cascade-pill');
+  const flowSvg = document.getElementById('flow-svg');
+  const dialWrap = document.getElementById('dial-wrap');
+  if (!pill || !flowSvg || !dialWrap) return;
 
-  const combined = [];
+  pill.textContent = label;
+  pill.classList.add('show');
 
-  for (const tx of ui.data.transactions) {
-    if (getMonthKey(tx.entry_date) !== ui.selectedMonth) continue;
+  if (!reduced) {
+    dialWrap.classList.add('dimmed');
+    flowSvg.classList.remove('flow-active');
+    void flowSvg.offsetWidth;
+    flowSvg.classList.add('flow-active');
+  }
+
+  let delay = 140;
+  Object.entries(chipsByKey || {}).forEach(([envKey, amountCents]) => {
+    if (!(amountCents > 0)) return;
+    const chip = document.querySelector(`[data-cascade-chip="${envKey}"]`);
+    const bar = document.querySelector(`[data-cascade-bar="${envKey}"]`);
+    if (bar && !reduced) {
+      const targetWidth = bar.style.width;
+      bar.style.transition = 'none';
+      bar.style.width = '4%';
+      setTimeout(() => {
+        bar.style.transition = 'width 520ms cubic-bezier(0.23, 1, 0.32, 1)';
+        bar.style.width = targetWidth;
+      }, delay);
+    }
+    if (chip) {
+      chip.textContent = formatEuroCents(amountCents, { showPlus: true });
+      setTimeout(() => chip.classList.add('show'), delay);
+    }
+    delay += 100;
+  });
+
+  setTimeout(() => {
+    dialWrap.classList.remove('dimmed');
+    pill.classList.remove('show');
+    document.querySelectorAll('.env-plus-chip').forEach((el) => el.classList.remove('show'));
+  }, reduced ? 1200 : 2100);
+}
+
+// --- 2. ІСТОРІЯ ЗАПИСІВ ---
+function renderHistoryView(fin) {
+  const memMap = new Map((ui.data.members || []).map((m) => [m.user_id, m.display_name]));
+  const rows = [];
+
+  for (const tx of ui.data.transactions || []) {
+    const mKey = tx.billing_month || getMonthKey(tx.entry_date);
+    if (mKey !== fin.viewMonth) continue;
+
     if (ui.historyFilter === 'expense' && tx.kind !== 'expense') continue;
     if (ui.historyFilter === 'income' && tx.kind !== 'income') continue;
-    if (ui.historyFilter === 'goal') continue;
-    if (ui.historyWho !== 'all' && tx.who_user_id !== ui.historyWho) continue;
+    if (ui.historyFilter === 'unplanned' && !tx.is_unplanned) continue;
+    if (
+      !['all', 'expense', 'income', 'unplanned'].includes(ui.historyFilter) &&
+      tx.envelope_key !== ui.historyFilter
+    ) continue;
 
-    const cat = catMap.get(tx.category_id);
-    const title = tx.note ? tx.note : (cat ? cat.name : (tx.kind === 'income' ? 'Дохід' : 'Витрата'));
-    const subParts = [cat ? cat.name : 'Інше'];
-    const whoName = memMap.get(tx.who_user_id);
-    if (whoName) subParts.push(whoName);
-    if (tx.paid_from_goal_id) {
-      const g = goalMap.get(tx.paid_from_goal_id);
-      subParts.push(`із цілі: ${g ? g.name : 'Ціль'}`);
-    } else if (tx.debt_id) {
-      subParts.push('платіж за боргом');
-    } else if (tx.recurring_payment_id) {
-      subParts.push('обов\'язковий платіж');
-    }
+    const whoName = memMap.get(tx.who_user_id) || '';
+    const isFutureIncome = tx.kind === 'income' && String(tx.entry_date) > fin.today;
+    const envLabel = tx.kind === 'income'
+      ? (isFutureIncome ? 'Запланований дохід' : 'Дохід (розподілено)')
+      : getShortEnvelopeLabel(tx.envelope_key || 'remaining');
+    const title = tx.note || (tx.kind === 'income' ? 'Дохід' : envLabel);
 
     if (ui.historyQuery) {
       const q = ui.historyQuery.toLowerCase();
-      if (!title.toLowerCase().includes(q) && !subParts.join(' ').toLowerCase().includes(q)) continue;
+      if (!title.toLowerCase().includes(q) && !envLabel.toLowerCase().includes(q) && !whoName.toLowerCase().includes(q)) {
+        continue;
+      }
     }
 
-    combined.push({
-      itemType: 'tx',
+    rows.push({
       id: tx.id,
       date: tx.entry_date,
       created: tx.created_at || '',
-      icon: cat ? cat.icon : (tx.kind === 'income' ? '💶' : '📦'),
+      kind: tx.kind,
       title,
-      meta: subParts.join(' · '),
-      amountText: tx.kind === 'income' ? `+${formatEuro(tx.amount)}` : `−${formatEuro(tx.amount)}`,
-      amountColor: tx.kind === 'income' ? 'var(--green)' : 'var(--text)'
+      envLabel,
+      whoName,
+      isUnplanned: Boolean(tx.is_unplanned),
+      isUrgent: Boolean(tx.unplanned_urgent),
+      isFutureIncome,
+      amountCents: toCents(tx.amount)
     });
   }
 
-  for (const ga of ui.data.goalAllocations) {
-    if (getMonthKey(ga.entry_date) !== ui.selectedMonth) continue;
-    if (ui.historyFilter === 'expense' || ui.historyFilter === 'income') continue;
-    if (ui.historyWho !== 'all' && ga.who_user_id !== ui.historyWho) continue;
+  rows.sort((a, b) => (b.date + b.created).localeCompare(a.date + a.created));
 
-    const g = goalMap.get(ga.goal_id);
-    const amt = Number(ga.amount || 0);
-    const title = ga.note || (amt >= 0 ? `Відкладено: ${g ? g.name : 'Ціль'}` : `Повернено з цілі: ${g ? g.name : 'Ціль'}`);
-    const whoName = memMap.get(ga.who_user_id);
-    const meta = [`Ціль: ${g ? g.name : ''}`, whoName, 'лишається на рахунку'].filter(Boolean).join(' · ');
-
-    if (ui.historyQuery) {
-      const q = ui.historyQuery.toLowerCase();
-      if (!title.toLowerCase().includes(q) && !meta.toLowerCase().includes(q)) continue;
-    }
-
-    combined.push({
-      itemType: 'goal_alloc',
-      id: ga.id,
-      date: ga.entry_date,
-      created: ga.created_at || '',
-      icon: g ? g.icon : '🎯',
-      title,
-      meta,
-      amountText: `${amt >= 0 ? '→ ' : '← '}${formatEuro(Math.abs(amt))}`,
-      amountColor: 'var(--primary)'
-    });
-  }
-
-  combined.sort((a, b) => (b.date + b.created).localeCompare(a.date + a.created));
-
-  // Групування за датою
-  const groups = [];
-  for (const item of combined) {
-    let grp = groups[groups.length - 1];
-    if (!grp || grp.date !== item.date) {
-      grp = { date: item.date, items: [] };
-      groups.push(grp);
-    }
-    grp.items.push(item);
-  }
+  const filterChips = [
+    ['all', 'Усі'],
+    ['expense', 'Витрати'],
+    ['income', 'Доходи'],
+    ['unplanned', 'Незаплановане'],
+    ['food', 'Їжа'],
+    ['fuel', 'Пальне'],
+    ['remaining', 'Лишається'],
+    [fin.activePersonalKey, 'Собі']
+  ];
 
   return `
-    <section class="card" style="padding:14px;">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-        <h2 class="section-title">Історія за ${esc(formatMonthTitle(ui.selectedMonth))}</h2>
-        <button type="button" class="btn btn-sm btn-primary" data-action="open-entry">+ Додати</button>
+    <div class="subpage-wrap">
+      <div class="subpage-header">
+        ${renderTopHeader(fin, { title: 'Історія' })}
       </div>
+      <div class="subpage-body">
+        <div class="info-card">
+          <input id="history-search-input" class="input" type="search" placeholder="Пошук за назвою або конвертом..." value="${esc(ui.historyQuery)}" style="margin-bottom:10px;" />
+          <div class="pill-row">
+            ${filterChips.map(([k, lbl]) => `
+              <button type="button" class="pill ${ui.historyFilter === k ? 'active' : ''}" data-action="history-filter" data-val="${esc(k)}">${esc(lbl)}</button>
+            `).join('')}
+          </div>
+        </div>
 
-      <input
-        id="history-search-input"
-        class="input"
-        type="search"
-        placeholder="Пошук за назвою або категорією..."
-        value="${esc(ui.historyQuery)}"
-        style="margin-bottom:10px;"
-      />
-
-      <div class="pill-row" style="margin-bottom:8px;">
-        <button type="button" class="pill ${ui.historyFilter === 'all' ? 'active' : ''}" data-action="filter-kind" data-val="all">Усі</button>
-        <button type="button" class="pill ${ui.historyFilter === 'expense' ? 'active' : ''}" data-action="filter-kind" data-val="expense">Витрати</button>
-        <button type="button" class="pill ${ui.historyFilter === 'income' ? 'active' : ''}" data-action="filter-kind" data-val="income">Доходи</button>
-        <button type="button" class="pill ${ui.historyFilter === 'goal' ? 'active' : ''}" data-action="filter-kind" data-val="goal">Цілі</button>
-      </div>
-
-      <div class="pill-row">
-        <button type="button" class="pill ${ui.historyWho === 'all' ? 'active' : ''}" data-action="filter-who" data-val="all">Обоє</button>
-        ${ui.data.members.map((m) => `
-          <button type="button" class="pill ${ui.historyWho === m.user_id ? 'active' : ''}" data-action="filter-who" data-val="${esc(m.user_id)}">
-            ${esc(m.display_name)}
-          </button>
-        `).join('')}
-      </div>
-    </section>
-
-    ${groups.length === 0
-      ? `<div class="card" style="text-align:center;color:var(--muted);font-size:14px;">Записів за цим фільтром немає. Торкніться «+», щоб створити перший запис.</div>`
-      : groups.map((g) => `
-          <section class="card" style="padding:14px;">
-            <div style="font-size:12px;font-weight:700;color:var(--muted);margin-bottom:8px;">${esc(formatHumanDate(g.date))}</div>
-            <div class="list-stack">
-              ${g.items.map((it) => `
-                <div class="tx-row" data-action="${it.itemType === 'tx' ? 'edit-tx' : 'edit-goal-alloc'}" data-id="${it.id}">
-                  <div class="tx-icon">${esc(it.icon)}</div>
-                  <div class="tx-info">
-                    <div class="tx-title">${esc(it.title)}</div>
-                    <div class="tx-meta">${esc(it.meta)}</div>
+        ${rows.length === 0
+          ? `<div class="info-card" style="text-align:center;color:var(--oat-muted);">Записів за цим фільтром немає.</div>`
+          : `<div class="list-stack">
+              ${rows.map((r) => `
+                <div class="item-row clickable" data-action="edit-tx" data-id="${r.id}">
+                  <div class="item-main">
+                    <div class="item-title">${esc(r.title)}</div>
+                    <div class="item-meta">
+                      ${esc(formatHumanDate(r.date))} · ${esc(r.envLabel)}${r.whoName ? ` · ${esc(r.whoName)}` : ''}
+                      ${r.isUnplanned ? ` <span class="badge unplanned">${r.isUrgent ? 'Незаплановане · терміново' : 'Незаплановане'}</span>` : ''}
+                      ${r.isFutureIncome ? ' <span class="badge">Ще не діє</span>' : ''}
+                    </div>
                   </div>
-                  <div class="tx-amount tabular" style="color:${it.amountColor};">${esc(it.amountText)}</div>
+                  <div class="item-amt tabular ${r.kind === 'income' ? 'income' : ''}">
+                    ${r.kind === 'income' ? formatEuroCents(r.amountCents, { showPlus: true }) : `−${formatEuroCents(r.amountCents)}`}
+                  </div>
                 </div>
               `).join('')}
-            </div>
-          </section>
-        `).join('')}
+            </div>`}
+
+        <button type="button" class="btn btn-sand btn-sm btn-block" data-tab="home">На головну</button>
+      </div>
+    </div>
   `;
 }
 
-// --- 3. ОБОВ'ЯЗКОВІ ПЛАТЕЖІ ТА БОРГИ ---
-function renderObligationsTab(fin) {
+// --- 3. ПЛАТЕЖІ, БОРГИ Й РІЧНІ ---
+function renderObligationsView(fin) {
+  const overdueHTML = fin.overduePayments.length > 0
+    ? `<div class="info-card danger">
+         <div class="sheet-title" style="color:var(--danger-badge-text);margin-bottom:8px;">Прострочено (${fin.overduePayments.length})</div>
+         <div class="list-stack">
+           ${fin.overduePayments.map((p) => `
+             <div class="item-row overdue">
+               <div class="item-main">
+                 <div class="item-title">${esc(p.name)}</div>
+                 <div class="item-meta tabular" style="color:var(--danger-badge-text);">${esc(p.dateLabel)} · ${esc(formatEuroCents(p.amountCents))}</div>
+               </div>
+               <button type="button" class="bill-pay-btn tactile" style="background:var(--danger-text);border-color:var(--danger-text);color:#fff;" data-action="pay-bill" data-kind="${esc(p.kind)}" data-id="${p.id}" data-month="${esc(p.billingMonth)}" data-amt-cents="${p.amountCents}">Оплатити</button>
+             </div>
+           `).join('')}
+         </div>
+       </div>`
+    : '';
+
+  const fixedHTML = fin.activeFixedView.length === 0
+    ? `<div class="sub-stat">Фіксованих платежів ще немає.</div>`
+    : `<div class="list-stack">
+         ${fin.activeFixedView.map((rp) => {
+           const tags = [];
+           if (!rp.activeInView) tags.push('завершено');
+           if (rp.rollover_unused) tags.push(`залишок ${formatEuroCents(rp.rolloverBalanceCents)}`);
+           if (rp.interval_months > 1) tags.push(`раз на ${rp.interval_months} міс.`);
+           if (rp.monthsRemaining != null && rp.activeInView) tags.push(`ще ${rp.monthsRemaining} міс.`);
+           return `
+             <div class="item-row">
+               <div class="item-main clickable" data-action="open-fixed-modal" data-id="${rp.id}">
+                 <div class="item-title">${esc(rp.name)}</div>
+                 <div class="item-meta tabular">
+                   ${esc(formatEuroCents(rp.amountCents))} · ${rp.due_day}-го числа${tags.length ? ` · ${esc(tags.join(' · '))}` : ''}
+                 </div>
+               </div>
+               ${!rp.activeInView
+                 ? '<span class="badge">Неактивний</span>'
+                 : rp.paidView
+                   ? '<span class="bill-paid-mark" aria-label="Оплачено">✓</span>'
+                   : `<button type="button" class="bill-pay-btn tactile" data-action="pay-bill" data-kind="recurring" data-id="${rp.id}" data-month="${esc(fin.viewMonth)}" data-amt-cents="${rp.amountCents}">Оплатити</button>`}
+             </div>
+           `;
+         }).join('')}
+       </div>`;
+
+  const annualHTML = fin.annualPayments.length === 0
+    ? `<div class="sub-stat">Річних платежів ще немає.</div>`
+    : `<div class="list-stack">
+         ${fin.annualPayments.map((ap) => {
+           const monthsTxt = (ap.due_months || []).length > 0
+             ? ap.due_months.map((m) => MONTH_SHORT_LIST[m - 1]).join(', ')
+             : 'вкажіть місяць';
+           const warn = fin.annualWarnings.find((w) => w.id === ap.id);
+           return `
+             <div class="item-row clickable" data-action="open-annual-modal" data-id="${ap.id}">
+               <div class="item-main">
+                 <div class="item-title">${esc(ap.name)}</div>
+                 <div class="item-meta tabular">
+                   ${esc(formatEuroCents(ap.amount_cents))} · ${esc(monthsTxt)}
+                   ${warn ? ` <span class="badge overdue">не вистачить ${esc(formatEuroCents(warn.shortfallCents))}</span>` : ''}
+                 </div>
+               </div>
+               <span class="badge">Змінити</span>
+             </div>
+           `;
+         }).join('')}
+       </div>`;
+
+  const debtsHTML = fin.debtsComputed.length === 0
+    ? `<div class="sub-stat">Активних боргів немає.</div>`
+    : `<div class="list-stack">
+         ${fin.debtsComputed.map((d) => `
+           <div class="item-row">
+             <div class="item-main clickable" data-action="open-debt-modal" data-id="${d.id}">
+               <div class="item-title">${esc(d.name)}</div>
+               <div class="item-meta tabular">
+                 Залишок: <b>${esc(formatEuroCents(d.remainingCents))}</b> · ${esc(formatEuroCents(d.monthlyCents))}/міс
+                 ${d.isLinkedToFixed ? ' · у «Фіксованих»' : ''}
+               </div>
+             </div>
+             ${d.isLinkedToFixed
+               ? '<span class="badge">У фікс.</span>'
+               : d.paidView
+                 ? '<span class="bill-paid-mark" aria-label="Оплачено">✓</span>'
+                 : `<button type="button" class="bill-pay-btn tactile" data-action="pay-bill" data-kind="debt" data-id="${d.id}" data-month="${esc(fin.viewMonth)}" data-amt-cents="${d.expectedThisMonthCents}">Оплатити</button>`}
+           </div>
+         `).join('')}
+       </div>`;
+
   return `
-    <!-- ОБОВ'ЯЗКОВІ ПЛАТЕЖІ -->
-    <section class="card">
-      <div class="section-head">
-        <div>
-          <h2 class="section-title">Обов'язкові платежі</h2>
-          <div style="font-size:12px;color:var(--muted);margin-top:2px;">
-            Залишилось сплатити цього місяця: <b style="color:var(--text);">${formatEuro(fin.unpaidPaymentsCurrentMonth)}</b>
-          </div>
-        </div>
-        <button type="button" class="btn btn-sm btn-primary" data-action="open-recurring-modal">+ Платіж</button>
+    <div class="subpage-wrap">
+      <div class="subpage-header">
+        ${renderTopHeader(fin, { title: 'Платежі й борги' })}
       </div>
+      <div class="subpage-body">
+        ${overdueHTML}
 
-      ${fin.recurringComputed.length === 0
-        ? `<div style="font-size:13px;color:var(--muted);">Додайте регулярні рахунки (оренда, комуналка, інтернет). Коли позначите «Сплачено» — витрата створиться автоматично.</div>`
-        : `<div class="list-stack">
-            ${fin.recurringComputed.map((rp) => `
-              <div class="tx-row" style="cursor:default;">
-                <div class="tx-info" style="cursor:pointer;" data-action="open-recurring-modal" data-id="${rp.id}">
-                  <div class="tx-title">${esc(rp.name)}</div>
-                  <div class="tx-meta tabular">${formatEuro(rp.amount)} · щомісяця ${rp.due_day}-го числа · змінити</div>
-                </div>
-                <div>
-                  ${rp.paidCurrent
-                    ? `<span style="font-size:12px;font-weight:700;color:var(--green);">✓ Сплачено</span>`
-                    : `<button type="button" class="btn btn-sm btn-primary" data-action="mark-paid-modal" data-kind="recurring" data-id="${rp.id}">Сплачено</button>`}
-                </div>
-              </div>
-            `).join('')}
-          </div>`}
-    </section>
-
-    <!-- БОРГИ (ОКРЕМО ВІД ОБОВ'ЯЗКОВИХ ПЛАТЕЖІВ) -->
-    <section class="card">
-      <div class="section-head">
-        <div>
-          <h2 class="section-title">Борги · загальний залишок ${formatEuro(fin.totalDebtRemaining)}</h2>
-          <div style="font-size:12px;color:var(--muted);margin-top:2px;">
-            Не дублюйте платежі за боргами вище — вони вже враховані у «Можна витратити».
+        <div class="info-card">
+          <div class="sheet-section-head">
+            <h2 class="sheet-title tabular">Фіксовані (${esc(formatEuroCents(fin.activeFixedTotalCents))}/міс)</h2>
+            <button type="button" class="btn btn-sand btn-sm" data-action="open-fixed-modal">+ Додати</button>
           </div>
+          ${fixedHTML}
         </div>
-        <button type="button" class="btn btn-sm btn-primary" data-action="open-debt-modal">+ Борг</button>
-      </div>
 
-      ${fin.debtsComputed.length === 0
-        ? `<div style="font-size:13px;color:var(--muted);">Боргів немає. Якщо додасте борг, кожен платіж буде створювати витрату і автоматично зменшувати залишок боргу.</div>`
-        : `<div class="list-stack" style="gap:10px;">
-            ${fin.debtsComputed.map((d) => `
-              <div style="padding:12px;border-radius:14px;background:var(--surface-2);display:flex;flex-direction:column;gap:8px;">
-                <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
-                  <div>
-                    <div style="font-weight:700;font-size:15px;">🏦 ${esc(d.name)}</div>
-                    <div style="font-size:13px;color:var(--muted);" class="tabular">
-                      Залишок: <b style="color:var(--text);">${formatEuro(d.remaining_amount)}</b> · Платіж: ${formatEuro(d.monthly_payment)}/міс
-                    </div>
-                    <div style="font-size:12px;color:var(--muted);">
-                      Відсоток: ${d.interest_rate || 0}%${d.end_date ? ` · Завершення: ${d.end_date}` : ''} · ${d.due_day || 15}-те число
-                    </div>
-                  </div>
-                  <div>
-                    ${d.paidCurrent
-                      ? `<span style="font-size:12px;font-weight:700;color:var(--green);">✓ Сплачено</span>`
-                      : d.remaining_amount > 0
-                        ? `<button type="button" class="btn btn-sm btn-primary" data-action="mark-paid-modal" data-kind="debt" data-id="${d.id}">Сплачено</button>`
-                        : `<span style="font-size:12px;font-weight:700;color:var(--green);">Закрито</span>`}
-                  </div>
-                </div>
-                <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                  <button type="button" class="mini-btn" data-action="fix-debt-balance" data-id="${d.id}">✏️ Виправити залишок (відсотки банку)</button>
-                  <button type="button" class="mini-btn" data-action="open-debt-modal" data-id="${d.id}">Налаштувати</button>
-                </div>
-              </div>
-            `).join('')}
-          </div>`}
-    </section>
+        <div class="info-card">
+          <div class="sheet-section-head">
+            <h2 class="sheet-title tabular">Річні · у касі ${esc(formatEuroCents(fin.annualBalanceCents))}</h2>
+            <button type="button" class="btn btn-sand btn-sm" data-action="open-annual-modal">+ Додати</button>
+          </div>
+          ${annualHTML}
+        </div>
+
+        <div class="info-card">
+          <div class="sheet-section-head">
+            <h2 class="sheet-title tabular">Борги · залишок ${esc(formatEuroCents(fin.totalDebtRemainingCents))}</h2>
+            <button type="button" class="btn btn-sand btn-sm" data-action="open-debt-modal">+ Додати</button>
+          </div>
+          ${debtsHTML}
+        </div>
+
+        <button type="button" class="btn btn-sand btn-sm btn-block" data-tab="home">На головну</button>
+      </div>
+    </div>
   `;
 }
 
-// --- 4. ЦІЛІ (ПОДУШКА, ПОДОРОЖ, ПОКУПКА) ---
-function renderGoalsTab(fin) {
-  return `
-    <section class="card">
-      <div class="section-head">
-        <div>
-          <h2 class="section-title">Цілі · всього відкладено ${formatEuro(fin.totalGoalsSaved)}</h2>
-          <div style="font-size:12px;color:var(--muted);margin-top:2px;">
-            Відкладені гроші лишаються на рахунку, але зменшують «Можна витратити».
-          </div>
-        </div>
-        <button type="button" class="btn btn-sm btn-primary" data-action="open-goal-modal">+ Ціль</button>
-      </div>
-
-      ${fin.goalsComputed.length === 0
-        ? `<div style="font-size:13px;color:var(--muted);">Додайте першу ціль (наприклад: Подушка, Подорож або Покупка), вкажіть суму й дату — застосунок порахує, скільки відкладати на місяць.</div>`
-        : `<div class="list-stack" style="gap:12px;">
-            ${fin.goalsComputed.map((g) => `
-              <div style="padding:14px;border-radius:15px;background:var(--surface-2);display:flex;flex-direction:column;gap:10px;">
-                <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
-                  <div>
-                    <div style="font-weight:800;font-size:16px;">${esc(g.icon)} ${esc(g.name)}</div>
-                    <div style="font-size:12px;color:var(--muted);">
-                      ${g.target_date ? `Цільова дата: ${g.target_date} (${g.monthsLeft} міс.)` : 'Без кінцевої дати'}
-                    </div>
-                  </div>
-                  <div style="text-align:right;" class="tabular">
-                    <div style="font-weight:800;font-size:15px;">${formatEuro(g.savedAmount)}</div>
-                    <div style="font-size:12px;color:var(--muted);">із ${formatEuro(g.targetAmount)} (${g.progressPct}%)</div>
-                  </div>
-                </div>
-
-                <div class="bar-track" style="background:var(--surface);">
-                  <div class="bar-fill" style="width:${g.progressPct}%;"></div>
-                </div>
-
-                <div style="font-size:13px;">
-                  ${g.remainingToSave <= 0
-                    ? `<span style="color:var(--green);font-weight:700;">✓ Потрібну суму зібрано!</span>`
-                    : g.monthlyNeeded > 0
-                      ? `Потрібно відкладати: <b class="tabular">${formatEuro(g.monthlyNeeded)} / місяць</b>`
-                      : `Залишилось зібрати: <b class="tabular">${formatEuro(g.remainingToSave)}</b>`}
-                </div>
-
-                <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                  <button type="button" class="btn btn-sm btn-primary" data-action="quick-goal-alloc" data-goal-id="${g.id}">+ Відкласти</button>
-                  ${g.savedAmount > 0
-                    ? `<button type="button" class="btn btn-sm" data-action="spend-from-goal" data-goal-id="${g.id}">Оплатити витрату з цілі</button>
-                       <button type="button" class="mini-btn" data-action="withdraw-goal-alloc" data-goal-id="${g.id}">Повернути у вільні</button>`
-                    : ''}
-                  <button type="button" class="mini-btn" data-action="open-goal-modal" data-id="${g.id}">Змінити</button>
-                </div>
-              </div>
-            `).join('')}
-          </div>`}
-    </section>
-  `;
-}
-
-// --- 5. НАЛАШТУВАННЯ (ПОЧАТКОВИЙ ЗАЛИШОК, 2 ВХОДИ, ДО 10 КАТЕГОРІЙ, CSV, ГОЛОС) ---
-function renderSettingsTab(fin) {
-  const expCats = ui.data.categories.filter((c) => c.kind === 'expense' && c.is_active !== false);
-  const incCats = ui.data.categories.filter((c) => c.kind === 'income' && c.is_active !== false);
+// --- 4. НАЛАШТУВАННЯ (УСІ СУМИ, ВІДСОТКИ, ЛІМІТИ, МОВА ГОЛОСУ, СЛОВНИК СЛІВ, CSV) ---
+function renderSettingsView(fin) {
+  const r = fin.rules;
+  const voiceLang = getVoiceLang();
   const voiceMode = getEffectiveVoiceMode();
+  const rulesList = ui.data.wordRules || [];
 
   return `
-    <!-- ПОЧАТКОВИЙ ЗАЛИШОК ТА ЕКСПОРТ -->
-    <section class="card">
-      <h2 class="section-title" style="margin-bottom:10px;">Рахунок та дані</h2>
-      <form id="initial-balance-form" style="display:flex;gap:8px;align-items:flex-end;margin-bottom:12px;">
-        <div class="field" style="flex:1;margin:0;">
-          <label for="init-bal-input">Початковий залишок на рахунку (€)</label>
-          <input id="init-bal-input" class="input tabular" type="text" inputmode="decimal" value="${esc(fin.initialBalance)}" />
-        </div>
-        <button type="submit" class="btn btn-primary">Зберегти</button>
-      </form>
-      <button type="button" class="btn btn-block" data-action="export-csv">⬇️ Експортувати всі записи у CSV</button>
-    </section>
-
-    <!-- 2 ВХОДИ ТА ІМЕНА -->
-    <section class="card">
-      <div class="section-head">
-        <h2 class="section-title">2 учасники (спільні дані)</h2>
-        ${backend.mode === 'local'
-          ? `<span style="font-size:12px;color:var(--amber);font-weight:600;">Локальний режим</span>`
-          : `<span style="font-size:12px;color:var(--green);font-weight:600;">● Хмара активна</span>`}
+    <div class="subpage-wrap">
+      <div class="subpage-header">
+        ${renderTopHeader(fin, { title: 'Налаштування' })}
       </div>
-
-      <div class="list-stack" style="margin-bottom:12px;">
-        ${ui.data.members.map((m) => `
-          <div style="display:flex;gap:8px;align-items:center;">
-            <input
-              class="input"
-              type="text"
-              id="member-name-${esc(m.user_id)}"
-              value="${esc(m.display_name)}"
-              aria-label="Ім'я учасника ${m.slot}"
-            />
-            <button type="button" class="btn btn-sm" data-action="save-member-name" data-uid="${esc(m.user_id)}">Зберегти</button>
-          </div>
-        `).join('')}
-      </div>
-
-      ${backend.mode === 'local'
-        ? `<div class="two-col" style="margin-bottom:10px;">
-            <button type="button" class="btn btn-sm" data-action="switch-local-user" data-slot="1">Активний: Учасник 1</button>
-            <button type="button" class="btn btn-sm" data-action="switch-local-user" data-slot="2">Активний: Учасник 2</button>
-          </div>`
-        : `<button type="button" class="btn btn-sm btn-block" style="margin-bottom:10px;" data-action="open-password-modal">🔑 Змінити мій пароль входу</button>`}
-
-      <button type="button" class="btn btn-danger btn-sm btn-block" data-action="logout">Вийти з облікового запису</button>
-    </section>
-
-    <!-- ГОЛОСОВИЙ ВВІД НА IPHONE -->
-    <section class="card">
-      <h2 class="section-title" style="margin-bottom:8px;">Голосовий ввід (iPhone / MacBook)</h2>
-      <p style="margin:0 0 10px;font-size:13px;color:var(--muted);">
-        На iPhone найстабільніше працює системне диктування клавіатури iOS (іконка 🎤 на клавіатурі).
-      </p>
-      <div class="two-col" style="margin-bottom:10px;">
-        <button type="button" class="btn btn-sm ${voiceMode === 'keyboard' ? 'btn-primary' : ''}" data-action="set-voice-mode" data-val="keyboard">
-          🎤 Клавіатура iOS
-        </button>
-        <button type="button" class="btn btn-sm ${voiceMode === 'webspeech' ? 'btn-primary' : ''}" data-action="set-voice-mode" data-val="webspeech">
-          🎙️ + Кнопка Web Speech
-        </button>
-      </div>
-      <a href="./voice-test.html" class="btn btn-sm btn-block" style="text-decoration:none;">Відкрити стенд перевірки голосу на iPhone →</a>
-    </section>
-
-    <!-- КАТЕГОРІЇ ВИТРАТ (ДО 10 КАТЕГОРІЙ) -->
-    <section class="card">
-      <div class="section-head">
-        <h2 class="section-title">Категорії витрат (${expCats.length} / 10)</h2>
-        ${expCats.length < 10
-          ? `<button type="button" class="btn btn-sm btn-primary" data-action="open-cat-modal" data-kind="expense">+ Додати</button>`
-          : `<span style="font-size:12px;color:var(--muted);">Ліміт 10/10</span>`}
-      </div>
-      <div class="list-stack">
-        ${expCats.map((c) => `
-          <div class="tx-row" data-action="open-cat-modal" data-id="${c.id}">
-            <div class="tx-icon">${esc(c.icon)}</div>
-            <div class="tx-info">
-              <div class="tx-title">${esc(c.name)}</div>
-              <div class="tx-meta">Голосові слова: ${esc((c.keywords || []).slice(0, 5).join(', '))}</div>
+      <div class="subpage-body">
+        <div class="info-card">
+          <h2 class="sheet-title" style="margin-bottom:10px;">Правила розподілу доходу</h2>
+          <form id="budget-rules-form">
+            <div class="two-col">
+              <div class="field">
+                <label>Собі — Влад (мін. %)</label>
+                <input name="selfPercentMin" class="input tabular" type="number" min="15" max="80" value="${r.selfPercentMin}" />
+              </div>
+              <div class="field">
+                <label>Собі — Партнерка (%)</label>
+                <input name="partnerSelfPercent" class="input tabular" type="number" min="0" max="80" value="${r.partnerSelfPercent}" />
+              </div>
             </div>
-            <span style="font-size:12px;color:var(--muted);">Змінити</span>
-          </div>
-        `).join('')}
-      </div>
-    </section>
+            <div class="two-col">
+              <div class="field">
+                <label>Ліміт «Їжа» (€/міс)</label>
+                <input name="partnerFoodCap" class="input tabular" type="text" inputmode="decimal" value="${fromCents(r.partnerFoodCapCents)}" />
+              </div>
+              <div class="field">
+                <label>Перехід на новий план</label>
+                <input name="switchMonth" class="input tabular" type="month" value="${esc(r.switchMonth)}" />
+              </div>
+            </div>
+            <div class="two-col">
+              <div class="field">
+                <label>Річні до переходу (€)</label>
+                <input name="annualBefore" class="input tabular" type="text" inputmode="decimal" value="${fromCents(r.vladPlanBeforeSwitch.annualCents)}" />
+              </div>
+              <div class="field">
+                <label>Річні після переходу (€)</label>
+                <input name="annualFrom" class="input tabular" type="text" inputmode="decimal" value="${fromCents(r.vladPlanFromSwitch.annualCents)}" />
+              </div>
+            </div>
+            <div class="two-col">
+              <div class="field">
+                <label>Пальне (€/міс)</label>
+                <input name="fuelCents" class="input tabular" type="text" inputmode="decimal" value="${fromCents(r.vladPlanBeforeSwitch.fuelCents)}" />
+              </div>
+              <div class="field">
+                <label>Запас після переходу (€)</label>
+                <input name="reserveFrom" class="input tabular" type="text" inputmode="decimal" value="${fromCents(r.vladPlanFromSwitch.reserveCents)}" />
+              </div>
+            </div>
+            <div class="two-col">
+              <div class="field">
+                <label>Ціль «Запас» (€)</label>
+                <input name="reserveGoal" class="input tabular" type="text" inputmode="decimal" value="${fromCents(r.reserveGoalCents)}" />
+              </div>
+              <div class="field">
+                <label>Поріг «Незаплановане» (€)</label>
+                <input name="unplannedLimit" class="input tabular" type="text" inputmode="decimal" value="${fromCents(r.unplannedLimitCents)}" />
+              </div>
+            </div>
+            <div class="field">
+              <label>Фіксовані платежі за замовчуванням (€)</label>
+              <input name="fixedDefault" class="input tabular" type="text" inputmode="decimal" value="${fromCents(r.vladPlanBeforeSwitch.fixedCents)}" />
+            </div>
+            <button type="submit" class="btn btn-primary btn-block">Зберегти правила</button>
+          </form>
+        </div>
 
-    <!-- КАТЕГОРІЇ ДОХОДІВ ТА ТЕМА -->
-    <section class="card">
-      <div class="section-head">
-        <h2 class="section-title">Категорії доходів</h2>
-        <button type="button" class="btn btn-sm" data-action="open-cat-modal" data-kind="income">+ Додати</button>
-      </div>
-      <div class="list-stack" style="margin-bottom:14px;">
-        ${incCats.map((c) => `
-          <div class="tx-row" data-action="open-cat-modal" data-id="${c.id}">
-            <div class="tx-icon">${esc(c.icon)}</div>
-            <div class="tx-info"><div class="tx-title">${esc(c.name)}</div></div>
-            <span style="font-size:12px;color:var(--muted);">Змінити</span>
+        <div class="info-card">
+          <h2 class="sheet-title" style="margin-bottom:8px;">Голосовий ввід</h2>
+          <div class="field">
+            <label>Мова розпізнавання</label>
+            <div class="segmented" style="margin-bottom:0;">
+              <button type="button" class="seg-btn ${voiceLang === 'uk' ? 'active' : ''}" data-action="set-voice-lang" data-val="uk">Українська</button>
+              <button type="button" class="seg-btn ${voiceLang === 'es' ? 'active' : ''}" data-action="set-voice-lang" data-val="es">Español</button>
+            </div>
           </div>
-        `).join('')}
-      </div>
+          <div class="field" style="margin-bottom:8px;">
+            <label>Спосіб вводу на iPhone</label>
+            <div class="two-col">
+              <button type="button" class="btn btn-sm ${voiceMode === 'keyboard' ? 'btn-espresso' : 'btn-sand'}" data-action="set-voice-mode" data-val="keyboard">Клавіатура iOS</button>
+              <button type="button" class="btn btn-sm ${voiceMode === 'webspeech' ? 'btn-espresso' : 'btn-sand'}" data-action="set-voice-mode" data-val="webspeech">Кнопка мікрофона</button>
+            </div>
+          </div>
+          <div class="list-stack" style="margin-top:8px;">
+            <button type="button" class="btn btn-sand btn-sm btn-block" data-action="copy-voice-shortcut">Скопіювати посилання для «Команд» iPhone</button>
+            <details class="shortcut-guide">
+              <summary>Як запустити через «Команди» / Siri</summary>
+              <ol>
+                <li>Натисніть кнопку вище, щоб скопіювати посилання швидкого запуску голосу.</li>
+                <li>Відкрийте на iPhone додаток <strong>«Команди»</strong> і натисніть <strong>+</strong>, щоб створити нову команду.</li>
+                <li>Додайте дію <strong>«Відкрити URL»</strong> і вставте скопійоване посилання.</li>
+                <li>Назвіть команду, наприклад <em>«Запиши витрату»</em> — запускайте її через <em>«Siri, запиши витрату»</em> або винесіть на екран / кнопку дії.</li>
+              </ol>
+            </details>
+            <a href="./voice-test.html" class="btn btn-sand btn-sm btn-block" style="text-decoration:none;">Стенд перевірки голосу</a>
+          </div>
+        </div>
 
-      <button type="button" class="btn btn-sm btn-block" data-action="toggle-theme">
-        ${ui.theme === 'dark' ? '☀️ Перемкнути на світлу тему' : '🌙 Перемкнути на темну тему'}
-      </button>
-    </section>
+        <div class="info-card">
+          <h2 class="sheet-title" style="margin-bottom:8px;">Вивчені слова для конвертів</h2>
+          ${rulesList.length === 0
+            ? `<div class="sub-stat">Поки що порожньо. Коли виправите конверт після голосу, правило з'явиться тут.</div>`
+            : `<div class="list-stack">
+                 ${rulesList.map((wr) => `
+                   <div class="item-row">
+                     <div class="item-main">
+                       <div class="item-title">${esc(wr.keyword)}</div>
+                       <div class="item-meta">${esc(getShortEnvelopeLabel(wr.envelope_key))}</div>
+                     </div>
+                     <button type="button" class="btn btn-danger btn-sm" data-action="delete-word-rule" data-id="${wr.id}" data-kw="${esc(wr.keyword)}">Видалити</button>
+                   </div>
+                 `).join('')}
+               </div>`}
+        </div>
+
+        <div class="info-card">
+          <h2 class="sheet-title" style="margin-bottom:8px;">Учасники та дані</h2>
+          <div class="list-stack" style="margin-bottom:10px;">
+            ${(ui.data.members || []).map((m) => `
+              <div style="display:flex;gap:8px;align-items:center;">
+                <input class="input" type="text" id="member-name-${esc(m.user_id)}" value="${esc(m.display_name)}" aria-label="Ім'я учасника ${m.slot}" />
+                <button type="button" class="btn btn-sand btn-sm" data-action="save-member-name" data-uid="${esc(m.user_id)}">Зберегти</button>
+              </div>
+            `).join('')}
+          </div>
+
+          <div class="list-stack">
+            <button type="button" class="btn btn-sand btn-sm btn-block" data-action="seed-defaults">Заповнити стандартні 9 фіксованих і 5 річних</button>
+            <button type="button" class="btn btn-sand btn-sm btn-block" data-action="export-csv">Експорт усіх операцій у CSV</button>
+            ${backend.mode === 'local'
+              ? `<div class="two-col">
+                   <button type="button" class="btn btn-sand btn-sm" data-action="switch-local-user" data-slot="1">Активний: Влад</button>
+                   <button type="button" class="btn btn-sand btn-sm" data-action="switch-local-user" data-slot="2">Активний: Партнерка</button>
+                 </div>
+                 <button type="button" class="btn btn-sand btn-sm btn-block" data-action="load-local-demo">Завантажити демо (січень 2027, 2 000 €)</button>
+                 <button type="button" class="btn btn-danger btn-sm btn-block" data-action="reset-local-demo">Скинути локальні дані</button>`
+              : `<button type="button" class="btn btn-sand btn-sm btn-block" data-action="open-password-modal">Змінити пароль входу</button>`}
+            <button type="button" class="btn btn-danger btn-sm btn-block" data-action="logout">Вийти з акаунта</button>
+          </div>
+        </div>
+
+        <button type="button" class="btn btn-sand btn-sm btn-block" data-tab="home">На головну</button>
+      </div>
+    </div>
   `;
 }
 
 // =====================================================================
-// МОДАЛЬНІ ВІКНА (ЗАПИС ЗА 5 СЕКУНД, ПІДТВЕРДЖЕННЯ ГОЛОСУ, ПЛАТЕЖІ, БОРГИ, ЦІЛІ)
+// ШТОРКИ (MODAL SHEETS)
 // =====================================================================
 
 function openModal(html) {
   const root = document.getElementById('modal-root');
-  root.innerHTML = `<div class="modal-sheet">${html}</div>`;
+  root.innerHTML = `<div class="modal-sheet"><div class="sheet-handle"></div>${html}</div>`;
   root.classList.remove('hidden');
 }
 
@@ -771,562 +964,920 @@ function closeModal() {
   root.classList.add('hidden');
 }
 
-/**
- * 1. ЗАПИС ДО 5 СЕКУНД (Голосом або дотиками + підтвердження після голосу)
- */
-function openEntryModal(initial = {}) {
-  const fin = computeFinancialState(ui.data, ui.selectedMonth, todayISO());
-  const me = getCurrentMember();
-
-  const draft = {
-    editTxId: initial.editTxId || null,
-    editGoalAllocId: initial.editGoalAllocId || null,
-    mode: initial.mode || 'expense', // 'expense' | 'income' | 'goal'
-    amount: initial.amount != null ? String(initial.amount) : '',
-    categoryId: initial.categoryId || null,
-    goalId: initial.goalId || (fin.goalsComputed[0]?.id ?? null),
-    paidFromGoalId: initial.paidFromGoalId || null,
-    whoUserId: initial.whoUserId || (me?.user_id ?? ui.data.members[0]?.user_id ?? null),
-    entryDate: initial.entryDate || todayISO(),
-    note: initial.note || '',
-    voiceConfirmedText: initial.voiceConfirmedText || ''
-  };
-
-  const ensureValidCategory = () => {
-    if (draft.mode === 'goal') return;
-    const kind = draft.mode === 'income' ? 'income' : 'expense';
-    const avail = ui.data.categories.filter((c) => c.kind === kind && c.is_active !== false);
-    if (!avail.some((c) => c.id === draft.categoryId)) {
-      draft.categoryId = avail[0]?.id ?? null;
-    }
-  };
-  ensureValidCategory();
-
-  const voiceMode = getEffectiveVoiceMode();
-  const hasSpeechAPI = Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
-
-  const renderDraftSheet = () => {
-    ensureValidCategory();
-    const kind = draft.mode === 'income' ? 'income' : 'expense';
-    const cats = ui.data.categories.filter((c) => c.kind === kind && c.is_active !== false);
-    const goalsWithMoney = fin.goalsComputed.filter((g) => g.savedAmount > 0 || g.id === draft.paidFromGoalId);
-    const isEditing = Boolean(draft.editTxId || draft.editGoalAllocId);
-    const today = todayISO();
-    const yesterday = shiftDays(today, -1);
-
-    openModal(`
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
-        <div style="font-weight:800;font-size:18px;">
-          ${isEditing ? 'Змінити запис' : (draft.voiceConfirmedText ? 'Підтвердження після голосу' : 'Новий запис')}
-        </div>
-        <button type="button" class="mini-btn" data-action="close-modal">Закрити</button>
-      </div>
-
-      ${!isEditing ? `
-        <div class="voice-box">
-          <div style="font-size:12px;font-weight:700;color:var(--primary);margin-bottom:6px;">
-            🎤 Голосом (диктування клавіатури iPhone) або фразою:
-          </div>
-          <div style="display:flex;gap:6px;">
-            <input
-              id="voice-phrase-input"
-              class="input"
-              type="text"
-              style="background:var(--surface);"
-              placeholder="Напр.: 50 продукти або квиток 150 з подорожі"
-              value="${esc(draft.voiceConfirmedText)}"
-              autocomplete="off"
-            />
-            ${voiceMode === 'webspeech' && hasSpeechAPI
-              ? `<button type="button" id="btn-live-mic" class="btn btn-sm" title="Браузерний мікрофон">🎙️</button>`
-              : ''}
-            <button type="button" id="btn-parse-phrase" class="btn btn-primary btn-sm">Далі</button>
-          </div>
-        </div>
-      ` : ''}
-
-      ${draft.voiceConfirmedText ? `
-        <div class="confirm-banner">
-          <b>Розпізнано:</b> «${esc(draft.voiceConfirmedText)}». Перевірте поля нижче та натисніть <b>Підтвердити</b> (або змініть будь-що дотиком).
-        </div>
-      ` : ''}
-
-      ${!draft.editGoalAllocId ? `
-        <div class="segmented" style="margin-bottom:12px;">
-          <button type="button" class="seg-btn ${draft.mode === 'expense' ? 'active' : ''}" data-draft-mode="expense">Витрата</button>
-          <button type="button" class="seg-btn ${draft.mode === 'income' ? 'active' : ''}" data-draft-mode="income">Дохід</button>
-          ${!draft.editTxId ? `<button type="button" class="seg-btn ${draft.mode === 'goal' ? 'active' : ''}" data-draft-mode="goal">На ціль</button>` : ''}
-        </div>
-      ` : ''}
-
-      <div class="field">
-        <label for="entry-amount-input">Сума (€)</label>
-        <input
-          id="entry-amount-input"
-          class="input amount-input-big tabular"
-          type="text"
-          inputmode="decimal"
-          placeholder="0"
-          value="${esc(draft.amount)}"
-        />
-      </div>
-
-      ${draft.mode === 'goal' ? `
-        <div class="field">
-          <label>У яку ціль відкладаємо (залишається на рахунку, зменшує вільні)</label>
-          ${fin.goalsComputed.length === 0
-            ? `<div style="font-size:13px;color:var(--red);">Спершу створіть ціль у вкладці «Цілі».</div>`
-            : `<div class="cat-grid">
-                ${fin.goalsComputed.map((g) => `
-                  <button type="button" class="cat-tile ${draft.goalId === g.id ? 'selected' : ''}" data-draft-goal="${g.id}">
-                    <span>${esc(g.icon)}</span>
-                    <span>${esc(g.name)} (${formatEuro(g.savedAmount)})</span>
-                  </button>
-                `).join('')}
-              </div>`}
-        </div>
-      ` : `
-        <div class="field">
-          <label>Категорія (${cats.length}${kind === 'expense' ? '/10' : ''})</label>
-          <div class="cat-grid">
-            ${cats.map((c) => `
-              <button type="button" class="cat-tile ${draft.categoryId === c.id ? 'selected' : ''}" data-draft-cat="${c.id}">
-                <span>${esc(c.icon)}</span>
-                <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(c.name)}</span>
-              </button>
-            `).join('')}
-          </div>
-        </div>
-      `}
-
-      ${draft.mode === 'expense' && goalsWithMoney.length > 0 ? `
-        <div class="field">
-          <label for="entry-paid-from-goal">Звідки оплачується витрата</label>
-          <select id="entry-paid-from-goal" class="select">
-            <option value="">Вільні гроші («Можна витратити»)</option>
-            ${goalsWithMoney.map((g) => `
-              <option value="${g.id}" ${Number(draft.paidFromGoalId) === g.id ? 'selected' : ''}>
-                Із цілі: ${esc(g.icon)} ${esc(g.name)} (доступно ${formatEuro(g.savedAmount)})
-              </option>
-            `).join('')}
-          </select>
-        </div>
-      ` : ''}
-
-      <div class="two-col" style="margin-bottom:12px;">
-        <div>
-          <div style="font-size:12px;font-weight:600;color:var(--muted);margin-bottom:5px;">Хто</div>
-          <div class="pill-row">
-            ${ui.data.members.map((m) => `
-              <button type="button" class="pill ${draft.whoUserId === m.user_id ? 'active' : ''}" data-draft-who="${esc(m.user_id)}">
-                ${esc(m.display_name)}
-              </button>
-            `).join('')}
-          </div>
-        </div>
-        <div>
-          <div style="font-size:12px;font-weight:600;color:var(--muted);margin-bottom:5px;">Дата</div>
-          <div class="pill-row" style="margin-bottom:6px;">
-            <button type="button" class="pill ${draft.entryDate === today ? 'active' : ''}" data-draft-date="${today}">Сьогодні</button>
-            <button type="button" class="pill ${draft.entryDate === yesterday ? 'active' : ''}" data-draft-date="${yesterday}">Вчора</button>
-          </div>
-          <input id="entry-date-input" class="input" type="date" value="${esc(draft.entryDate)}" style="min-height:38px;padding:6px 10px;" />
-        </div>
-      </div>
-
-      <div class="field">
-        <label for="entry-note-input">Коментар (необов'язково)</label>
-        <input id="entry-note-input" class="input" type="text" placeholder="Напр.: Лідл, квиток..." value="${esc(draft.note)}" />
-      </div>
-
-      <div style="display:flex;gap:8px;margin-top:6px;">
-        ${isEditing
-          ? `<button type="button" id="btn-delete-entry" class="btn btn-danger">Видалити</button>`
-          : ''}
-        <button type="button" id="btn-save-entry" class="btn btn-primary btn-block">
-          ${draft.voiceConfirmedText ? '✓ Підтвердити запис' : (isEditing ? 'Зберегти зміни' : 'Зберегти')}
-        </button>
-      </div>
-    `);
-
-    bindEntryModalHandlers(draft, renderDraftSheet);
-  };
-
-  renderDraftSheet();
-}
-
-function bindEntryModalHandlers(draft, rerender) {
-  const root = document.getElementById('modal-root');
-  const syncInputsToDraft = () => {
-    const amtEl = document.getElementById('entry-amount-input');
-    if (amtEl) draft.amount = amtEl.value;
-    const noteEl = document.getElementById('entry-note-input');
-    if (noteEl) draft.note = noteEl.value;
-    const dtEl = document.getElementById('entry-date-input');
-    if (dtEl && dtEl.value) draft.entryDate = dtEl.value;
-    const goalSrcEl = document.getElementById('entry-paid-from-goal');
-    if (goalSrcEl) draft.paidFromGoalId = goalSrcEl.value ? Number(goalSrcEl.value) : null;
-  };
-
-  const applyPhrase = (phrase) => {
-    const text = String(phrase || '').trim();
-    if (!text) {
-      showToast('Продиктуйте або введіть фразу');
-      return;
-    }
-    const parsed = parseVoiceInput(text, {
-      today: todayISO(),
-      categories: ui.data.categories,
-      goals: ui.data.goals,
-      members: ui.data.members,
-      currentUserId: draft.whoUserId
-    });
-    draft.mode = parsed.mode;
-    if (parsed.amount != null) draft.amount = String(parsed.amount);
-    if (parsed.categoryId) draft.categoryId = parsed.categoryId;
-    if (parsed.goalId) draft.goalId = parsed.goalId;
-    draft.paidFromGoalId = parsed.paidFromGoalId || null;
-    if (parsed.whoUserId) draft.whoUserId = parsed.whoUserId;
-    if (parsed.entryDate) draft.entryDate = parsed.entryDate;
-    draft.note = parsed.note || '';
-    draft.voiceConfirmedText = text;
-    rerender();
-  };
-
-  const phraseInput = document.getElementById('voice-phrase-input');
-  const parseBtn = document.getElementById('btn-parse-phrase');
-  if (parseBtn && phraseInput) {
-    parseBtn.addEventListener('click', () => applyPhrase(phraseInput.value));
-    phraseInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        applyPhrase(phraseInput.value);
-      }
-    });
-  }
-
-  const micBtn = document.getElementById('btn-live-mic');
-  if (micBtn) {
-    micBtn.addEventListener('click', () => {
-      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-      if (!SR) {
-        showToast('Використайте мікрофон на клавіатурі iPhone');
-        phraseInput?.focus();
-        return;
-      }
-      try {
-        const rec = new SR();
-        rec.lang = 'uk-UA';
-        rec.interimResults = false;
-        micBtn.textContent = '🔴';
-        rec.onresult = (ev) => {
-          const t = Array.from(ev.results).map((r) => r[0].transcript).join(' ');
-          applyPhrase(t);
-        };
-        rec.onerror = () => {
-          micBtn.textContent = '🎙️';
-          showToast('Web Speech нестабільний — натисніть 🎤 на клавіатурі iPhone');
-          phraseInput?.focus();
-        };
-        rec.onend = () => { micBtn.textContent = '🎙️'; };
-        rec.start();
-      } catch {
-        phraseInput?.focus();
-      }
-    });
-  }
-
-  root.querySelectorAll('[data-draft-mode]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      syncInputsToDraft();
-      draft.mode = btn.dataset.draftMode;
-      if (draft.mode !== 'expense') draft.paidFromGoalId = null;
-      rerender();
-    });
-  });
-
-  root.querySelectorAll('[data-draft-cat]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      syncInputsToDraft();
-      draft.categoryId = Number(btn.dataset.draftCat);
-      rerender();
-    });
-  });
-
-  root.querySelectorAll('[data-draft-goal]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      syncInputsToDraft();
-      draft.goalId = Number(btn.dataset.draftGoal);
-      rerender();
-    });
-  });
-
-  root.querySelectorAll('[data-draft-who]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      syncInputsToDraft();
-      draft.whoUserId = btn.dataset.draftWho;
-      rerender();
-    });
-  });
-
-  root.querySelectorAll('[data-draft-date]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      syncInputsToDraft();
-      draft.entryDate = btn.dataset.draftDate;
-      rerender();
-    });
-  });
-
-  document.getElementById('btn-save-entry')?.addEventListener('click', async () => {
-    syncInputsToDraft();
-    const amt = parseAmountInput(draft.amount);
-    if (!(amt > 0)) {
-      showToast('Введіть коректну суму більше 0 €');
-      document.getElementById('entry-amount-input')?.focus();
-      return;
-    }
-
+// Обов'язкове підтвердження перед кожним видаленням (TASK.md п. 6)
+function openConfirmDeleteModal(message, onConfirm) {
+  openModal(`
+    <div class="modal-head">
+      <h2 class="modal-title">Підтвердіть видалення</h2>
+      <button type="button" class="btn btn-sand btn-sm" data-action="close-modal">Ні</button>
+    </div>
+    <p style="margin:0 0 16px;font-size:14px;color:var(--oat-ink);">${esc(message)}</p>
+    <div class="two-col">
+      <button type="button" class="btn btn-sand" data-action="close-modal">Скасувати</button>
+      <button type="button" id="btn-confirm-delete" class="btn btn-danger">Так, видалити</button>
+    </div>
+  `);
+  document.getElementById('btn-confirm-delete')?.addEventListener('click', async () => {
     try {
-      if (draft.editGoalAllocId) {
-        await backend.updateGoalAllocation(draft.editGoalAllocId, {
-          goal_id: draft.goalId,
-          amount: amt,
-          who_user_id: draft.whoUserId,
-          entry_date: draft.entryDate,
-          note: draft.note.trim()
-        });
-      } else if (draft.mode === 'goal') {
-        if (!draft.goalId) {
-          showToast('Оберіть або створіть ціль');
-          return;
-        }
-        await backend.createGoalAllocation({
-          goal_id: draft.goalId,
-          amount: amt,
-          who_user_id: draft.whoUserId,
-          entry_date: draft.entryDate,
-          note: draft.note.trim()
-        });
-      } else if (draft.editTxId) {
-        await backend.updateTransaction(draft.editTxId, {
-          kind: draft.mode,
-          amount: amt,
-          category_id: draft.categoryId,
-          who_user_id: draft.whoUserId,
-          entry_date: draft.entryDate,
-          note: draft.note.trim(),
-          paid_from_goal_id: draft.mode === 'expense' ? draft.paidFromGoalId : null
-        });
-      } else {
-        await backend.createTransaction({
-          kind: draft.mode,
-          amount: amt,
-          category_id: draft.categoryId,
-          who_user_id: draft.whoUserId,
-          entry_date: draft.entryDate,
-          note: draft.note.trim(),
-          paid_from_goal_id: draft.mode === 'expense' ? draft.paidFromGoalId : null
-        });
-      }
-
+      await onConfirm();
       closeModal();
       await syncData({ silent: true });
-      showToast('Збережено ✓');
-    } catch (err) {
-      showToast(err.message || 'Помилка збереження');
-    }
-  });
-
-  document.getElementById('btn-delete-entry')?.addEventListener('click', async () => {
-    try {
-      if (draft.editTxId) await backend.deleteTransaction(draft.editTxId);
-      else if (draft.editGoalAllocId) await backend.deleteGoalAllocation(draft.editGoalAllocId);
-      closeModal();
-      await syncData({ silent: true });
-      showToast('Запис видалено');
+      showToast('Видалено');
     } catch (err) {
       showToast(err.message || 'Помилка видалення');
     }
   });
 }
 
-/**
- * 2. МОДАЛЬНЕ ПІДТВЕРДЖЕННЯ «СПЛАЧЕНО» ДЛЯ ОБОВ'ЯЗКОВОГО ПЛАТЕЖУ АБО БОРГУ
- */
-function openMarkPaidModal(kind, id) {
-  const fin = computeFinancialState(ui.data, ui.selectedMonth, todayISO());
+// --- ШТОРКА 1: «ПРИЙШЛИ ГРОШІ» ---
+function openIncomeModal() {
   const me = getCurrentMember();
-  const item = kind === 'debt'
-    ? fin.debtsComputed.find((d) => d.id === id)
-    : fin.recurringComputed.find((r) => r.id === id);
+  const initialRole = (me?.income_role === 'partner' || Number(me?.slot) === 2) ? 'partner' : 'primary';
+  let role = initialRole;
+  let amountRaw = '';
+  let entryDate = todayISO();
+  let note = '';
 
-  if (!item) return;
+  const renderIncomeSheet = () => {
+    const billingMonth = getMonthKey(entryDate) || ui.selectedMonth;
+    const fin = computeFinancialState(ui.data, billingMonth, todayISO(), me?.user_id);
+    const amountCents = toCents(amountRaw);
+    const preview = previewIncomeDistribution({
+      amountCents,
+      role,
+      monthKey: billingMonth,
+      alreadyAllocatedMonth: fin.alreadyAllocatedViewMonth,
+      rules: fin.rules,
+      activeFixedTotalCents: fin.activeFixedTotalCents > 0 ? fin.activeFixedTotalCents : null
+    });
+    const isFuture = entryDate > todayISO();
 
-  const defaultAmt = kind === 'debt' ? item.expectedThisMonth : item.amount;
-  const fallbackCatId = item.category_id ||
-    ui.data.categories.find((c) => c.kind === 'expense' && (kind === 'debt' ? c.name.includes('Борг') : true))?.id ||
-    null;
+    const rowsHTML = amountCents > 0
+      ? preview.allocations.map((a, idx) => `
+          <div class="dist-row tabular ${idx === preview.allocations.length - 1 ? 'highlight' : ''}">
+            <span>${esc(a.label)}${a.amountCents === 0 && a.alreadyFilledCents > 0 ? ' (заповнено)' : ''}</span>
+            <span>${a.amountCents > 0 ? formatEuroCents(a.amountCents, { showPlus: true }) : '0 €'}</span>
+          </div>
+        `).join('')
+      : `<div class="sub-stat">Введіть суму, щоб побачити розподіл по конвертах.</div>`;
 
-  openModal(`
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
-      <div style="font-weight:800;font-size:18px;">Позначити «Сплачено»</div>
-      <button type="button" class="mini-btn" data-action="close-modal">Закрити</button>
-    </div>
+    const shortfallsHTML = preview.shortfalls.length > 0
+      ? `<div class="info-card warn" style="margin-top:10px;padding:10px 12px;">
+           <div style="font-size:12.5px;font-weight:700;margin-bottom:4px;">Не вистачає на цей місяць:</div>
+           ${preview.shortfalls.map((s) => `
+             <div style="font-size:12.5px;" class="tabular">• ${esc(s.label)}: бракує ${esc(formatEuroCents(s.missingCents))}</div>
+           `).join('')}
+         </div>`
+      : '';
 
-    <p style="margin:0 0 12px;font-size:13px;color:var(--muted);">
-      <b>${esc(item.name)}</b>: автоматично створиться витрата${kind === 'debt' ? ' і залишок боргу зменшиться на сплачену суму' : ''}.
-    </p>
-
-    <form id="mark-paid-form">
-      <div class="field">
-        <label for="paid-amt">Фактична сума платежу (€)</label>
-        <input id="paid-amt" class="input amount-input-big tabular" type="text" inputmode="decimal" value="${esc(defaultAmt)}" required />
+    openModal(`
+      <div class="modal-head">
+        <h2 class="modal-title">Прийшли гроші</h2>
+        <button type="button" class="btn btn-sand btn-sm" data-action="close-modal">Закрити</button>
       </div>
-      <div class="field">
-        <label for="paid-who">Хто сплатив</label>
-        <select id="paid-who" class="select">
-          ${ui.data.members.map((m) => `
-            <option value="${esc(m.user_id)}" ${m.user_id === me?.user_id ? 'selected' : ''}>${esc(m.display_name)}</option>
-          `).join('')}
-        </select>
-      </div>
-      <div class="field">
-        <label for="paid-date">Дата сплати</label>
-        <input id="paid-date" class="input" type="date" value="${todayISO()}" required />
-      </div>
-      <button type="submit" class="btn btn-primary btn-block">✓ Підтвердити оплату</button>
-    </form>
-  `);
 
-  document.getElementById('mark-paid-form')?.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const amt = parseAmountInput(document.getElementById('paid-amt').value);
-    if (!(amt > 0)) {
-      showToast('Введіть суму більше 0 €');
-      return;
-    }
-    const dt = document.getElementById('paid-date').value || todayISO();
-    const who = document.getElementById('paid-who').value;
+      <div class="segmented">
+        <button type="button" class="seg-btn ${role === 'primary' ? 'active' : ''}" data-inc-role="primary">Влад</button>
+        <button type="button" class="seg-btn ${role === 'partner' ? 'active' : ''}" data-inc-role="partner">Партнерка</button>
+      </div>
 
-    try {
-      await backend.createTransaction({
-        kind: 'expense',
-        amount: amt,
-        category_id: fallbackCatId,
-        who_user_id: who,
-        entry_date: dt,
-        note: `${kind === 'debt' ? 'Платіж за боргом' : 'Обов\'язковий платіж'}: ${item.name}`,
-        recurring_payment_id: kind === 'recurring' ? item.id : null,
-        debt_id: kind === 'debt' ? item.id : null,
-        billing_month: fin.currentMonth
+      <div class="field">
+        <label for="inc-amt">Сума (€)</label>
+        <input id="inc-amt" class="input amount-input-big tabular" type="text" inputmode="decimal" placeholder="0" value="${esc(amountRaw)}" />
+      </div>
+
+      <div class="two-col">
+        <div class="field">
+          <label for="inc-date">Дата надходження</label>
+          <input id="inc-date" class="input tabular" type="date" value="${esc(entryDate)}" />
+        </div>
+        <div class="field">
+          <label for="inc-note">Нотатка</label>
+          <input id="inc-note" class="input" type="text" placeholder="Зарплата" value="${esc(note)}" />
+        </div>
+      </div>
+
+      ${isFuture ? `<div class="info-card" style="padding:9px 12px;font-size:12.5px;margin-bottom:10px;">Майбутній дохід не вплине на залишки до ${esc(formatHumanDate(entryDate))}.</div>` : ''}
+
+      <div style="margin:6px 0 12px;">
+        <div class="sheet-title" style="margin-bottom:4px;">Розподіл по черзі (${esc(formatMonthTitle(billingMonth))})</div>
+        <div id="inc-preview-rows">${rowsHTML}</div>
+        <div id="inc-shortfalls">${shortfallsHTML}</div>
+      </div>
+
+      <button type="button" id="btn-confirm-income" class="btn btn-primary btn-block" ${amountCents > 0 ? '' : 'disabled'}>
+        Підтвердити
+      </button>
+    `);
+
+    const syncInputs = () => {
+      const a = document.getElementById('inc-amt');
+      const d = document.getElementById('inc-date');
+      const n = document.getElementById('inc-note');
+      if (a) amountRaw = a.value;
+      if (d && d.value) entryDate = d.value;
+      if (n) note = n.value;
+    };
+
+    const updateLivePreview = () => {
+      syncInputs();
+      const bm = getMonthKey(entryDate) || ui.selectedMonth;
+      const f = computeFinancialState(ui.data, bm, todayISO(), me?.user_id);
+      const cents = toCents(amountRaw);
+      const pv = previewIncomeDistribution({
+        amountCents: cents,
+        role,
+        monthKey: bm,
+        alreadyAllocatedMonth: f.alreadyAllocatedViewMonth,
+        rules: f.rules,
+        activeFixedTotalCents: f.activeFixedTotalCents > 0 ? f.activeFixedTotalCents : null
       });
-      closeModal();
-      await syncData({ silent: true });
-      showToast('Позначено «Сплачено» ✓');
-    } catch (err) {
-      showToast(err.message || 'Помилка збереження');
-    }
-  });
+      const pr = document.getElementById('inc-preview-rows');
+      const sh = document.getElementById('inc-shortfalls');
+      const btn = document.getElementById('btn-confirm-income');
+      if (pr) {
+        pr.innerHTML = cents > 0
+          ? pv.allocations.map((a, idx) => `
+              <div class="dist-row tabular ${idx === pv.allocations.length - 1 ? 'highlight' : ''}">
+                <span>${esc(a.label)}${a.amountCents === 0 && a.alreadyFilledCents > 0 ? ' (заповнено)' : ''}</span>
+                <span>${a.amountCents > 0 ? formatEuroCents(a.amountCents, { showPlus: true }) : '0 €'}</span>
+              </div>
+            `).join('')
+          : `<div class="sub-stat">Введіть суму, щоб побачити розподіл по конвертах.</div>`;
+      }
+      if (sh) {
+        sh.innerHTML = pv.shortfalls.length > 0
+          ? `<div class="info-card warn" style="margin-top:10px;padding:10px 12px;">
+               <div style="font-size:12.5px;font-weight:700;margin-bottom:4px;">Не вистачає на цей місяць:</div>
+               ${pv.shortfalls.map((s) => `<div style="font-size:12.5px;" class="tabular">• ${esc(s.label)}: бракує ${esc(formatEuroCents(s.missingCents))}</div>`).join('')}
+             </div>`
+          : '';
+      }
+      if (btn) btn.disabled = !(cents > 0);
+    };
+
+    document.getElementById('inc-amt')?.addEventListener('input', updateLivePreview);
+    document.getElementById('inc-date')?.addEventListener('change', () => {
+      syncInputs();
+      renderIncomeSheet();
+    });
+    document.querySelectorAll('[data-inc-role]').forEach((b) => {
+      b.addEventListener('click', () => {
+        syncInputs();
+        role = b.dataset.incRole;
+        renderIncomeSheet();
+      });
+    });
+
+    document.getElementById('btn-confirm-income')?.addEventListener('click', async () => {
+      syncInputs();
+      const cents = toCents(amountRaw);
+      if (!(cents > 0)) return;
+      const bm = getMonthKey(entryDate) || ui.selectedMonth;
+      const f = computeFinancialState(ui.data, bm, todayISO(), me?.user_id);
+      const pv = previewIncomeDistribution({
+        amountCents: cents,
+        role,
+        monthKey: bm,
+        alreadyAllocatedMonth: f.alreadyAllocatedViewMonth,
+        rules: f.rules,
+        activeFixedTotalCents: f.activeFixedTotalCents > 0 ? f.activeFixedTotalCents : null
+      });
+      const whoMember = (ui.data.members || []).find((m) =>
+        role === 'partner' ? (m.income_role === 'partner' || Number(m.slot) === 2) : (m.income_role === 'primary' || Number(m.slot) === 1)
+      ) || me;
+
+      try {
+        await backend.createIncomeWithAllocations({
+          amountCents: cents,
+          whoUserId: whoMember?.user_id || null,
+          entryDate,
+          billingMonth: bm,
+          note: note.trim() || 'Дохід',
+          allocations: pv.allocations
+        });
+
+        const chipsByKey = {};
+        for (const a of pv.allocations) {
+          if (a.amountCents > 0) chipsByKey[a.envelopeKey] = a.amountCents;
+        }
+        const whoLabel = role === 'partner' ? 'Партнерка' : 'Влад';
+        ui.selectedMonth = bm;
+        ui.activeTab = 'home';
+        if (entryDate <= todayISO()) {
+          ui.pendingCascade = {
+            label: `${formatEuroCents(cents, { showPlus: true })} · ${whoLabel}`,
+            amountCents: cents,
+            chipsByKey
+          };
+        }
+        closeModal();
+        await syncData({ silent: true });
+        if (entryDate > todayISO()) showToast('Заплановано на дату надходження');
+      } catch (err) {
+        showToast(err.message || 'Помилка збереження');
+      }
+    });
+  };
+
+  renderIncomeSheet();
+  setTimeout(() => document.getElementById('inc-amt')?.focus(), 80);
 }
 
-/**
- * 3. МОДАЛЬНЕ ВІКНО ОБОВ'ЯЗКОВОГО ПЛАТЕЖУ
- */
-function openRecurringModal(id = null) {
-  const existing = id ? ui.data.recurringPayments.find((r) => r.id === id) : null;
-  const expCats = ui.data.categories.filter((c) => c.kind === 'expense' && c.is_active !== false);
+// --- ШТОРКА 2: «ВИТРАТА ДОТИКАМИ» (без вибраного конверта не зберігати!) ---
+function openExpenseModal(existingTx = null) {
+  const me = getCurrentMember();
+  const activePersonalKey = getActivePersonalKey();
+  const choices = getExpenseEnvelopeChoices(activePersonalKey);
+  const rules = normalizeBudgetRules(ui.data.settings?.budget_rules);
+
+  let amountRaw = existingTx ? String(fromCents(toCents(existingTx.amount))).replace('.', ',') : '';
+  let selectedEnv = existingTx ? (existingTx.envelope_key || '') : '';
+  let note = existingTx?.note || '';
+  let entryDate = existingTx?.entry_date || todayISO();
+  let isUnplanned = Boolean(existingTx?.is_unplanned);
+  let unplannedUrgent = Boolean(existingTx?.unplanned_urgent);
+  let urgentChoiceMade = !existingTx || !isUnplanned || toCents(existingTx.amount) <= rules.unplannedLimitCents;
+
+  const renderExpenseSheet = () => {
+    const cents = toCents(amountRaw);
+    const needsUrgentPrompt = isUnplanned && cents > rules.unplannedLimitCents;
+    const canSave = cents > 0 && Boolean(selectedEnv) && (!needsUrgentPrompt || urgentChoiceMade);
+
+    openModal(`
+      <div class="modal-head">
+        <h2 class="modal-title">${existingTx ? 'Редагувати витрату' : 'Витрата'}</h2>
+        <button type="button" class="btn btn-sand btn-sm" data-action="close-modal">Закрити</button>
+      </div>
+
+      <div class="field">
+        <label for="exp-amt">Сума (€)</label>
+        <input id="exp-amt" class="input amount-input-big tabular" type="text" inputmode="decimal" placeholder="0" value="${esc(amountRaw)}" />
+      </div>
+
+      <div class="field">
+        <label>Конверт (обов'язково)</label>
+        <div class="env-grid">
+          ${choices.map((c) => `
+            <button type="button" class="env-tile tactile ${selectedEnv === c.key ? 'selected' : ''}" data-exp-env="${esc(c.key)}">
+              <span class="env-dot" style="background:${selectedEnv === c.key ? '#52DB9D' : c.color};"></span>
+              <span>${esc(c.label)}</span>
+            </button>
+          `).join('')}
+        </div>
+      </div>
+
+      <div class="two-col">
+        <div class="field">
+          <label for="exp-note">Назва (необов'язково)</label>
+          <input id="exp-note" class="input" type="text" placeholder="Кава, продукти..." value="${esc(note)}" />
+        </div>
+        <div class="field">
+          <label for="exp-date">Дата</label>
+          <input id="exp-date" class="input tabular" type="date" value="${esc(entryDate)}" />
+        </div>
+      </div>
+
+      <div style="margin-bottom:12px;">
+        <button type="button" id="btn-toggle-unplanned" class="btn btn-sm ${isUnplanned ? '' : 'btn-sand'}" style="${isUnplanned ? 'background:var(--warn-bg);border-color:#CFA050;color:var(--warn-text);' : ''}">
+          ${isUnplanned ? '✓ Незаплановане' : 'Позначити: Незаплановане'}
+        </button>
+
+        ${needsUrgentPrompt ? `
+          <div class="urgent-box">
+            <div style="font-weight:700;">Понад ${esc(formatEuroCents(rules.unplannedLimitCents))}: терміново чи може почекати?</div>
+            <div class="urgent-actions">
+              <button type="button" class="btn btn-sm ${unplannedUrgent && urgentChoiceMade ? 'btn-espresso' : 'btn-sand'}" data-urgent-opt="reserve">Терміново: із Запасу</button>
+              <button type="button" class="btn btn-sm ${!unplannedUrgent && urgentChoiceMade ? 'btn-espresso' : 'btn-sand'}" data-urgent-opt="remaining">З «Лишається»</button>
+              <button type="button" class="btn btn-sm btn-ghost" data-urgent-opt="wait">Може почекати</button>
+            </div>
+          </div>
+        ` : ''}
+      </div>
+
+      <div style="display:flex;gap:8px;">
+        ${existingTx ? `<button type="button" id="btn-del-tx" class="btn btn-danger">Видалити</button>` : ''}
+        <button type="button" id="btn-save-exp" class="btn btn-primary btn-block" ${canSave ? '' : 'disabled'}>
+          ${existingTx ? 'Зберегти зміни' : 'Готово'}
+        </button>
+      </div>
+    `);
+
+    const sync = () => {
+      const a = document.getElementById('exp-amt');
+      const n = document.getElementById('exp-note');
+      const d = document.getElementById('exp-date');
+      if (a) amountRaw = a.value;
+      if (n) note = n.value;
+      if (d && d.value) entryDate = d.value;
+    };
+
+    const refreshSaveBtn = () => {
+      const c = toCents(amountRaw);
+      const needs = isUnplanned && c > rules.unplannedLimitCents;
+      const btn = document.getElementById('btn-save-exp');
+      if (btn) btn.disabled = !(c > 0 && Boolean(selectedEnv) && (!needs || urgentChoiceMade));
+    };
+
+    document.getElementById('exp-amt')?.addEventListener('input', () => {
+      const prevNeeds = isUnplanned && toCents(amountRaw) > rules.unplannedLimitCents;
+      sync();
+      const nowNeeds = isUnplanned && toCents(amountRaw) > rules.unplannedLimitCents;
+      if (prevNeeds !== nowNeeds) {
+        if (nowNeeds) urgentChoiceMade = false;
+        renderExpenseSheet();
+        const el = document.getElementById('exp-amt');
+        el?.focus();
+      } else {
+        refreshSaveBtn();
+      }
+    });
+
+    document.querySelectorAll('[data-exp-env]').forEach((b) => {
+      b.addEventListener('click', () => {
+        sync();
+        selectedEnv = b.dataset.expEnv;
+        renderExpenseSheet();
+      });
+    });
+
+    document.getElementById('btn-toggle-unplanned')?.addEventListener('click', () => {
+      sync();
+      isUnplanned = !isUnplanned;
+      if (isUnplanned) {
+        const c = toCents(amountRaw);
+        if (c > rules.unplannedLimitCents) {
+          urgentChoiceMade = false;
+        } else {
+          unplannedUrgent = false;
+          selectedEnv = 'remaining';
+          urgentChoiceMade = true;
+        }
+      } else {
+        unplannedUrgent = false;
+        urgentChoiceMade = true;
+      }
+      renderExpenseSheet();
+    });
+
+    document.querySelectorAll('[data-urgent-opt]').forEach((b) => {
+      b.addEventListener('click', () => {
+        sync();
+        const opt = b.dataset.urgentOpt;
+        if (opt === 'wait') {
+          closeModal();
+          showToast('Відкладено — витрату не записано');
+          return;
+        }
+        if (opt === 'reserve') {
+          selectedEnv = 'reserve';
+          unplannedUrgent = true;
+        } else {
+          selectedEnv = 'remaining';
+          unplannedUrgent = false;
+        }
+        urgentChoiceMade = true;
+        renderExpenseSheet();
+      });
+    });
+
+    document.getElementById('btn-save-exp')?.addEventListener('click', async () => {
+      sync();
+      const c = toCents(amountRaw);
+      if (!(c > 0) || !selectedEnv) return;
+      try {
+        const payload = {
+          kind: 'expense',
+          amount_cents: c,
+          envelope_key: selectedEnv,
+          who_user_id: existingTx?.who_user_id || me?.user_id || null,
+          entry_date: entryDate,
+          billing_month: getMonthKey(entryDate) || ui.selectedMonth,
+          note: note.trim(),
+          is_unplanned: isUnplanned,
+          unplanned_urgent: isUnplanned && unplannedUrgent
+        };
+        if (existingTx) {
+          await backend.updateTransaction(existingTx.id, payload);
+        } else {
+          await backend.createTransaction(payload);
+        }
+        closeModal();
+        await syncData({ silent: true });
+        showToast('Збережено ✓');
+      } catch (err) {
+        showToast(err.message || 'Помилка збереження');
+      }
+    });
+
+    document.getElementById('btn-del-tx')?.addEventListener('click', () => {
+      openConfirmDeleteModal(
+        `Видалити «${existingTx.note || formatEuroCents(toCents(existingTx.amount))}»?`,
+        () => backend.deleteTransaction(existingTx.id)
+      );
+    });
+  };
+
+  renderExpenseSheet();
+  if (!existingTx) setTimeout(() => document.getElementById('exp-amt')?.focus(), 80);
+}
+
+// --- ШТОРКА 3: «ГОЛОС + ПІДТВЕРДЖЕННЯ» (UA/ES, кілька витрат, навчання слів) ---
+function openVoiceModal({ autoFocus = false } = {}) {
+  const me = getCurrentMember();
+  const activePersonalKey = getActivePersonalKey();
+  const choices = getExpenseEnvelopeChoices(activePersonalKey);
+  const rules = normalizeBudgetRules(ui.data.settings?.budget_rules);
+
+  let lang = getVoiceLang();
+  let phrase = '';
+  let draftItems = [];
+  let listening = false;
+  let micNotice = '';
+
+  const parsePhraseIntoDrafts = () => {
+    const clean = phrase.trim();
+    if (!clean) {
+      draftItems = [];
+      return;
+    }
+    const learned = getLearnedRulesObj();
+    draftItems = parseVoiceExpenses(clean, { lang, learnedRules: learned }).map((item, idx) => ({
+      ...item,
+      id: idx + 1,
+      amountRaw: item.amountCents != null ? String(fromCents(item.amountCents)).replace('.', ',') : '',
+      urgentChoiceMade: !item.isUnplanned || (item.amountCents || 0) <= rules.unplannedLimitCents,
+      unplannedUrgent: false
+    }));
+  };
+
+  const renderVoiceSheet = () => {
+    const validItems = draftItems.filter((it) => toCents(it.amountRaw) > 0 && it.envelopeKey);
+    const allUrgentAnswered = validItems.every(
+      (it) => !it.isUnplanned || toCents(it.amountRaw) <= rules.unplannedLimitCents || it.urgentChoiceMade
+    );
+    const totalCents = validItems.reduce((s, it) => s + toCents(it.amountRaw), 0);
+    const canSave = validItems.length > 0 && allUrgentAnswered;
+
+    const cardsHTML = draftItems.length === 0
+      ? `<div class="sub-stat" style="text-align:center;padding:12px 4px;">
+           Натисніть 🎤 для запису або торкніться поля й скористайтеся диктуванням клавіатури iPhone.
+         </div>`
+      : `<div class="list-stack" style="margin-bottom:10px;">
+           ${draftItems.map((it) => {
+             const c = toCents(it.amountRaw);
+             const needsUrgent = it.isUnplanned && c > rules.unplannedLimitCents;
+             return `
+               <div class="voice-card" data-vcard="${it.id}">
+                 <div class="voice-card-row">
+                   <input class="input" data-v-title="${it.id}" type="text" value="${esc(it.title)}" aria-label="Назва витрати" style="flex:1;min-height:38px;padding:6px 10px;" />
+                   <input class="input tabular" data-v-amt="${it.id}" type="text" inputmode="decimal" value="${esc(it.amountRaw)}" aria-label="Сума" placeholder="0" style="width:94px;min-height:38px;padding:6px 8px;text-align:right;font-weight:700;" />
+                   <button type="button" class="btn btn-sand btn-sm" data-v-del="${it.id}" aria-label="Прибрати рядок" style="min-height:38px;padding:0 10px;">×</button>
+                 </div>
+                 <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                   <select class="select" data-v-env="${it.id}" aria-label="Конверт" style="flex:1;min-width:140px;min-height:38px;padding:6px 10px;font-size:14px;">
+                     ${choices.map((ch) => `
+                       <option value="${esc(ch.key)}" ${it.envelopeKey === ch.key ? 'selected' : ''}>${esc(ch.label)}</option>
+                     `).join('')}
+                   </select>
+                   <button type="button" class="btn btn-sm ${it.isUnplanned ? '' : 'btn-sand'}" data-v-unplanned="${it.id}" style="${it.isUnplanned ? 'background:var(--warn-bg);border-color:#CFA050;color:var(--warn-text);' : ''}">
+                     ${it.isUnplanned ? '✓ Незаплановане' : 'Незаплановане'}
+                   </button>
+                 </div>
+                 ${needsUrgent ? `
+                   <div class="urgent-box">
+                     <div style="font-weight:700;">Понад ${esc(formatEuroCents(rules.unplannedLimitCents))}: терміново чи може почекати?</div>
+                     <div class="urgent-actions">
+                       <button type="button" class="btn btn-sm ${it.unplannedUrgent && it.urgentChoiceMade ? 'btn-espresso' : 'btn-sand'}" data-v-urg="${it.id}" data-val="reserve">Терміново: із Запасу</button>
+                       <button type="button" class="btn btn-sm ${!it.unplannedUrgent && it.urgentChoiceMade ? 'btn-espresso' : 'btn-sand'}" data-v-urg="${it.id}" data-val="remaining">З «Лишається»</button>
+                       <button type="button" class="btn btn-sm btn-ghost" data-v-urg="${it.id}" data-val="wait">Відкласти</button>
+                     </div>
+                   </div>
+                 ` : ''}
+               </div>
+             `;
+           }).join('')}
+         </div>`;
+
+    openModal(`
+      <div class="modal-head">
+        <h2 class="modal-title">Перевірте запис</h2>
+        <div class="segmented" style="width:128px;margin:0;">
+          <button type="button" class="seg-btn ${lang === 'uk' ? 'active' : ''}" data-v-lang="uk" style="min-height:30px;font-size:12px;">УКР</button>
+          <button type="button" class="seg-btn ${lang === 'es' ? 'active' : ''}" data-v-lang="es" style="min-height:30px;font-size:12px;">ESP</button>
+        </div>
+      </div>
+
+      <div style="display:flex;gap:8px;margin-bottom:8px;">
+        <input id="voice-raw-input" class="input" type="text" autocomplete="off"
+          placeholder="${lang === 'es' ? 'Ej.: gasolina 40 euros' : 'Напр.: кава 3 євро 50 і навушники 25 євро'}"
+          value="${esc(phrase)}" style="flex:1;" />
+        <button type="button" id="btn-start-mic" class="btn ${listening ? 'btn-danger' : 'btn-primary'} btn-sm" style="min-width:48px;min-height:44px;" aria-label="Слухати">
+          ${listening ? '●' : SVG_ICONS.mic}
+        </button>
+      </div>
+
+      <div style="display:flex;gap:8px;margin-bottom:10px;">
+        <button type="button" id="btn-parse-now" class="btn btn-sand btn-sm btn-block">Розібрати фразу</button>
+      </div>
+
+      ${micNotice ? `<div class="sub-stat" style="margin-bottom:8px;color:var(--warn-text);">${esc(micNotice)}</div>` : ''}
+
+      ${cardsHTML}
+
+      <div class="sub-stat" style="text-align:center;margin-bottom:10px;">
+        Зміните конверт — запам'ятаю для цього слова. Без натискання «Зберегти» нічого не записується.
+      </div>
+
+      <div style="display:flex;gap:8px;">
+        <button type="button" class="btn btn-sand" data-action="close-modal">Скасувати</button>
+        <button type="button" id="btn-save-voice-items" class="btn btn-primary btn-block tabular" ${canSave ? '' : 'disabled'}>
+          Зберегти${validItems.length > 0 ? ` (${validItems.length} · ${formatEuroCents(totalCents)})` : ''}
+        </button>
+      </div>
+    `);
+
+    const syncDraftInputs = () => {
+      const rEl = document.getElementById('voice-raw-input');
+      if (rEl) phrase = rEl.value;
+      draftItems.forEach((it) => {
+        const tEl = document.querySelector(`[data-v-title="${it.id}"]`);
+        const aEl = document.querySelector(`[data-v-amt="${it.id}"]`);
+        if (tEl) it.title = tEl.value;
+        if (aEl) it.amountRaw = aEl.value;
+      });
+    };
+
+    document.querySelectorAll('[data-v-lang]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        syncDraftInputs();
+        lang = b.dataset.vLang;
+        localStorage.setItem('hf_voice_lang', lang);
+        renderVoiceSheet();
+      });
+    });
+
+    document.getElementById('voice-raw-input')?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        syncDraftInputs();
+        parsePhraseIntoDrafts();
+        renderVoiceSheet();
+      }
+    });
+
+    document.getElementById('btn-parse-now')?.addEventListener('click', () => {
+      syncDraftInputs();
+      parsePhraseIntoDrafts();
+      renderVoiceSheet();
+    });
+
+    document.getElementById('btn-start-mic')?.addEventListener('click', () => {
+      syncDraftInputs();
+      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+      const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+        (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+      const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+
+      if (!SR || !window.isSecureContext || getEffectiveVoiceMode() === 'keyboard' || (isIOS && isStandalone)) {
+        micNotice = 'Натисніть 🎤 на клавіатурі iPhone у полі вище, а потім «Розібрати фразу».';
+        renderVoiceSheet();
+        document.getElementById('voice-raw-input')?.focus();
+        return;
+      }
+
+      try {
+        const rec = new SR();
+        rec.lang = lang === 'es' ? 'es-ES' : 'uk-UA';
+        rec.interimResults = false;
+        rec.continuous = false;
+        listening = true;
+        micNotice = `Слухаю (${lang === 'es' ? 'ES' : 'UK'})...`;
+        renderVoiceSheet();
+
+        rec.onresult = (ev) => {
+          phrase = Array.from(ev.results).map((r) => r[0].transcript).join(' ');
+          listening = false;
+          micNotice = '';
+          parsePhraseIntoDrafts();
+          renderVoiceSheet();
+        };
+        rec.onerror = () => {
+          listening = false;
+          micNotice = 'Мікрофон перервався — продиктуйте через 🎤 на клавіатурі iPhone.';
+          renderVoiceSheet();
+          document.getElementById('voice-raw-input')?.focus();
+        };
+        rec.onend = () => {
+          if (listening) {
+            listening = false;
+            renderVoiceSheet();
+          }
+        };
+        rec.start();
+      } catch {
+        listening = false;
+        micNotice = 'Скористайтеся 🎤 на клавіатурі iPhone у полі вище.';
+        renderVoiceSheet();
+        document.getElementById('voice-raw-input')?.focus();
+      }
+    });
+
+    document.querySelectorAll('[data-v-amt]').forEach((el) => {
+      el.addEventListener('change', () => {
+        syncDraftInputs();
+        const it = draftItems.find((x) => x.id === Number(el.dataset.vAmt));
+        if (it && it.isUnplanned && toCents(it.amountRaw) > rules.unplannedLimitCents) {
+          it.urgentChoiceMade = false;
+        }
+        renderVoiceSheet();
+      });
+    });
+
+    document.querySelectorAll('[data-v-env]').forEach((el) => {
+      el.addEventListener('change', () => {
+        syncDraftInputs();
+        const it = draftItems.find((x) => x.id === Number(el.dataset.vEnv));
+        if (it) it.envelopeKey = el.value;
+        renderVoiceSheet();
+      });
+    });
+
+    document.querySelectorAll('[data-v-unplanned]').forEach((el) => {
+      el.addEventListener('click', () => {
+        syncDraftInputs();
+        const it = draftItems.find((x) => x.id === Number(el.dataset.vUnplanned));
+        if (!it) return;
+        it.isUnplanned = !it.isUnplanned;
+        if (it.isUnplanned && toCents(it.amountRaw) > rules.unplannedLimitCents) {
+          it.urgentChoiceMade = false;
+        } else {
+          it.unplannedUrgent = false;
+          it.urgentChoiceMade = true;
+        }
+        renderVoiceSheet();
+      });
+    });
+
+    document.querySelectorAll('[data-v-urg]').forEach((el) => {
+      el.addEventListener('click', () => {
+        syncDraftInputs();
+        const id = Number(el.dataset.vUrg);
+        const val = el.dataset.val;
+        if (val === 'wait') {
+          draftItems = draftItems.filter((x) => x.id !== id);
+        } else {
+          const it = draftItems.find((x) => x.id === id);
+          if (it) {
+            it.envelopeKey = val === 'reserve' ? 'reserve' : 'remaining';
+            it.unplannedUrgent = val === 'reserve';
+            it.urgentChoiceMade = true;
+          }
+        }
+        renderVoiceSheet();
+      });
+    });
+
+    document.querySelectorAll('[data-v-del]').forEach((el) => {
+      el.addEventListener('click', () => {
+        syncDraftInputs();
+        draftItems = draftItems.filter((x) => x.id !== Number(el.dataset.vDel));
+        renderVoiceSheet();
+      });
+    });
+
+    document.getElementById('btn-save-voice-items')?.addEventListener('click', async () => {
+      syncDraftInputs();
+      const toSave = draftItems.filter((it) => toCents(it.amountRaw) > 0 && it.envelopeKey);
+      if (toSave.length === 0) return;
+
+      try {
+        const dt = todayISO();
+        const bm = ui.selectedMonth;
+        let learnedCount = 0;
+
+        for (const it of toSave) {
+          const c = toCents(it.amountRaw);
+          await backend.createTransaction({
+            kind: 'expense',
+            amount_cents: c,
+            envelope_key: it.envelopeKey,
+            who_user_id: me?.user_id || null,
+            entry_date: dt,
+            billing_month: bm,
+            note: (it.title || '').trim(),
+            is_unplanned: Boolean(it.isUnplanned),
+            unplanned_urgent: Boolean(it.isUnplanned && it.unplannedUrgent)
+          });
+
+          // Якщо користувач змінив запропонований конверт — запам'ятовуємо правило!
+          if (it.envelopeKey !== it.suggestedEnvelope) {
+            const kw = extractPrimaryKeyword(it.title);
+            if (kw) {
+              await backend.upsertWordRule(kw, it.envelopeKey);
+              learnedCount += 1;
+            }
+          }
+        }
+
+        closeModal();
+        await syncData({ silent: true });
+        showToast(learnedCount > 0 ? `Збережено (${toSave.length}) · нове слово запам'ятано` : `Збережено (${toSave.length}) ✓`);
+      } catch (err) {
+        showToast(err.message || 'Помилка збереження');
+      }
+    });
+  };
+
+  renderVoiceSheet();
+  if (autoFocus) setTimeout(() => document.getElementById('voice-raw-input')?.focus(), 80);
+}
+
+// --- ШТОРКИ ПЛАТЕЖІВ, БОРГІВ, РІЧНИХ ---
+function openFixedModal(id = null) {
+  const existing = id ? (ui.data.recurringPayments || []).find((r) => r.id === id) : null;
+  const debts = ui.data.debts || [];
 
   openModal(`
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
-      <div style="font-weight:800;font-size:18px;">${existing ? 'Змінити платіж' : 'Новий обов\'язковий платіж'}</div>
-      <button type="button" class="mini-btn" data-action="close-modal">Закрити</button>
+    <div class="modal-head">
+      <h2 class="modal-title">${existing ? 'Змінити платіж' : 'Новий фіксований платіж'}</h2>
+      <button type="button" class="btn btn-sand btn-sm" data-action="close-modal">Закрити</button>
     </div>
-
-    <form id="rp-form">
+    <form id="fp-form">
       <div class="field">
-        <label>Назва (напр.: Оренда, Комуналка, Інтернет)</label>
-        <input id="rp-name" class="input" type="text" required value="${esc(existing?.name || '')}" />
+        <label>Назва</label>
+        <input id="fp-name" class="input" type="text" required value="${esc(existing?.name || '')}" />
       </div>
       <div class="two-col">
         <div class="field">
           <label>Сума на місяць (€)</label>
-          <input id="rp-amount" class="input tabular" type="text" inputmode="decimal" required value="${esc(existing?.amount ?? '')}" />
+          <input id="fp-amt" class="input tabular" type="text" inputmode="decimal" required value="${existing ? fromCents(toCents(existing.amount)) : ''}" />
         </div>
         <div class="field">
           <label>День місяця (1–31)</label>
-          <input id="rp-day" class="input tabular" type="number" min="1" max="31" required value="${esc(existing?.due_day ?? 10)}" />
+          <input id="fp-day" class="input tabular" type="number" min="1" max="31" required value="${esc(existing?.due_day ?? 10)}" />
+        </div>
+      </div>
+      <div class="two-col">
+        <div class="field">
+          <label>Інтервал (міс.)</label>
+          <input id="fp-int" class="input tabular" type="number" min="1" max="12" value="${esc(existing?.interval_months ?? 1)}" />
+        </div>
+        <div class="field">
+          <label>Тривалість (міс., пусто = безліміт)</label>
+          <input id="fp-dur" class="input tabular" type="number" min="1" max="600" value="${esc(existing?.duration_months ?? '')}" />
+        </div>
+      </div>
+      <div class="two-col">
+        <div class="field">
+          <label>Місяць старту</label>
+          <input id="fp-start" class="input tabular" type="month" value="${esc(existing?.start_month || '2027-01')}" />
+        </div>
+        <div class="field">
+          <label>Прив'язаний борг</label>
+          <select id="fp-debt" class="select">
+            <option value="">Без боргу</option>
+            ${debts.map((d) => `<option value="${d.id}" ${existing?.debt_id === d.id ? 'selected' : ''}>${esc(d.name)}</option>`).join('')}
+          </select>
         </div>
       </div>
       <div class="field">
-        <label>Категорія витрати</label>
-        <select id="rp-cat" class="select">
-          ${expCats.map((c) => `
-            <option value="${c.id}" ${existing?.category_id === c.id ? 'selected' : ''}>${esc(c.icon)} ${esc(c.name)}</option>
-          `).join('')}
-        </select>
+        <label style="display:flex;align-items:center;gap:8px;color:var(--oat-ink);cursor:pointer;">
+          <input id="fp-rollover" type="checkbox" ${existing?.rollover_unused ? 'checked' : ''} />
+          Переносити залишок на наступний місяць (світло / вода)
+        </label>
       </div>
       <div style="display:flex;gap:8px;">
-        ${existing ? `<button type="button" id="rp-del" class="btn btn-danger">Видалити</button>` : ''}
+        ${existing ? `<button type="button" id="fp-del" class="btn btn-danger">Видалити</button>` : ''}
         <button type="submit" class="btn btn-primary btn-block">Зберегти</button>
       </div>
     </form>
   `);
 
-  document.getElementById('rp-form')?.addEventListener('submit', async (e) => {
+  document.getElementById('fp-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const name = document.getElementById('rp-name').value.trim();
-    const amount = parseAmountInput(document.getElementById('rp-amount').value);
-    const due_day = Math.min(31, Math.max(1, Number(document.getElementById('rp-day').value) || 1));
-    const category_id = Number(document.getElementById('rp-cat').value) || null;
-    if (!name || !(amount >= 0)) {
-      showToast('Перевірте назву та суму');
-      return;
-    }
+    const payload = {
+      name: document.getElementById('fp-name').value.trim(),
+      amount: fromCents(toCents(document.getElementById('fp-amt').value)),
+      due_day: Math.min(31, Math.max(1, Number(document.getElementById('fp-day').value) || 1)),
+      interval_months: Math.max(1, Number(document.getElementById('fp-int').value) || 1),
+      duration_months: document.getElementById('fp-dur').value ? Math.max(1, Number(document.getElementById('fp-dur').value)) : null,
+      start_month: document.getElementById('fp-start').value || null,
+      debt_id: document.getElementById('fp-debt').value ? Number(document.getElementById('fp-debt').value) : null,
+      rollover_unused: document.getElementById('fp-rollover').checked
+    };
+    if (!payload.name) return;
     try {
-      await backend.saveRecurringPayment({ name, amount, due_day, category_id }, existing?.id || null);
+      await backend.saveRecurringPayment(payload, existing?.id || null);
       closeModal();
       await syncData({ silent: true });
-      showToast('Платіж збережено');
+      showToast('Платіж збережено ✓');
     } catch (err) {
       showToast(err.message);
     }
   });
 
-  document.getElementById('rp-del')?.addEventListener('click', async () => {
-    await backend.deleteRecurringPayment(existing.id);
-    closeModal();
-    await syncData({ silent: true });
-    showToast('Платіж видалено');
+  document.getElementById('fp-del')?.addEventListener('click', () => {
+    openConfirmDeleteModal(
+      `Видалити фіксований платіж «${existing.name}»?`,
+      () => backend.deleteRecurringPayment(existing.id)
+    );
   });
 }
 
-/**
- * 4. МОДАЛЬНЕ ВІКНО БОРГУ + РУЧНЕ ВИПРАВЛЕННЯ ЗАЛИШКУ
- */
+function openAnnualModal(id = null) {
+  const existing = id ? (ui.data.annualPayments || []).find((a) => a.id === id) : null;
+  const selectedMonths = new Set(existing?.due_months || []);
+
+  const renderSheet = () => {
+    openModal(`
+      <div class="modal-head">
+        <h2 class="modal-title">${existing ? 'Змінити річний платіж' : 'Новий річний платіж'}</h2>
+        <button type="button" class="btn btn-sand btn-sm" data-action="close-modal">Закрити</button>
+      </div>
+      <form id="ap-form">
+        <div class="two-col">
+          <div class="field">
+            <label>Назва</label>
+            <input id="ap-name" class="input" type="text" required value="${esc(existing?.name || '')}" />
+          </div>
+          <div class="field">
+            <label>Сума платежу (€)</label>
+            <input id="ap-amt" class="input tabular" type="text" inputmode="decimal" required value="${existing ? fromCents(existing.amount_cents) : ''}" />
+          </div>
+        </div>
+        <div class="field">
+          <label>Місяці оплати</label>
+          <div class="month-chips">
+            ${MONTH_SHORT_LIST.map((label, idx) => {
+              const mNum = idx + 1;
+              return `<button type="button" class="pill ${selectedMonths.has(mNum) ? 'active' : ''}" data-ap-month="${mNum}">${label}</button>`;
+            }).join('')}
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;margin-top:8px;">
+          ${existing ? `<button type="button" id="ap-del" class="btn btn-danger">Видалити</button>` : ''}
+          <button type="submit" class="btn btn-primary btn-block">Зберегти</button>
+        </div>
+      </form>
+    `);
+
+    document.querySelectorAll('[data-ap-month]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const m = Number(btn.dataset.apMonth);
+        if (selectedMonths.has(m)) selectedMonths.delete(m);
+        else selectedMonths.add(m);
+        btn.classList.toggle('active', selectedMonths.has(m));
+      });
+    });
+
+    document.getElementById('ap-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const name = document.getElementById('ap-name').value.trim();
+      const amount_cents = toCents(document.getElementById('ap-amt').value);
+      const due_months = Array.from(selectedMonths).sort((a, b) => a - b);
+      if (!name) return;
+      try {
+        await backend.saveAnnualPayment({ name, amount_cents, due_months, is_active: true }, existing?.id || null);
+        closeModal();
+        await syncData({ silent: true });
+        showToast('Річний платіж збережено ✓');
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+
+    document.getElementById('ap-del')?.addEventListener('click', () => {
+      openConfirmDeleteModal(
+        `Видалити річний платіж «${existing.name}»?`,
+        () => backend.deleteAnnualPayment(existing.id)
+      );
+    });
+  };
+
+  renderSheet();
+}
+
 function openDebtModal(id = null) {
-  const existing = id ? ui.data.debts.find((d) => d.id === id) : null;
-  const expCats = ui.data.categories.filter((c) => c.kind === 'expense' && c.is_active !== false);
-  const defaultDebtCat = expCats.find((c) => c.name.includes('Борг'))?.id || expCats[0]?.id;
-
+  const existing = id ? (ui.data.debts || []).find((d) => d.id === id) : null;
   openModal(`
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
-      <div style="font-weight:800;font-size:18px;">${existing ? 'Налаштування боргу' : 'Новий борг'}</div>
-      <button type="button" class="mini-btn" data-action="close-modal">Закрити</button>
+    <div class="modal-head">
+      <h2 class="modal-title">${existing ? 'Редагувати борг' : 'Новий борг'}</h2>
+      <button type="button" class="btn btn-sand btn-sm" data-action="close-modal">Закрити</button>
     </div>
-
     <form id="debt-form">
       <div class="field">
-        <label>Назва боргу / кредиту</label>
+        <label>Назва</label>
         <input id="d-name" class="input" type="text" required value="${esc(existing?.name || '')}" />
       </div>
       <div class="two-col">
         <div class="field">
           <label>Поточний залишок (€)</label>
-          <input id="d-rem" class="input tabular" type="text" inputmode="decimal" required value="${esc(existing?.remaining_amount ?? '')}" />
+          <input id="d-rem" class="input tabular" type="text" inputmode="decimal" required value="${existing ? fromCents(toCents(existing.remaining_amount)) : ''}" />
         </div>
         <div class="field">
           <label>Платіж на місяць (€)</label>
-          <input id="d-mon" class="input tabular" type="text" inputmode="decimal" required value="${esc(existing?.monthly_payment ?? '')}" />
+          <input id="d-mon" class="input tabular" type="text" inputmode="decimal" required value="${existing ? fromCents(toCents(existing.monthly_payment)) : ''}" />
         </div>
       </div>
       <div class="two-col">
@@ -1339,303 +1890,112 @@ function openDebtModal(id = null) {
           <input id="d-day" class="input tabular" type="number" min="1" max="31" value="${esc(existing?.due_day ?? 15)}" />
         </div>
       </div>
-      <div class="field">
-        <label>Дата завершення</label>
-        <input id="d-end" class="input" type="date" value="${esc(existing?.end_date || '')}" />
-      </div>
       <div style="display:flex;gap:8px;">
         ${existing ? `<button type="button" id="d-del" class="btn btn-danger">Видалити</button>` : ''}
-        <button type="submit" class="btn btn-primary btn-block">Зберегти борг</button>
+        <button type="submit" class="btn btn-primary btn-block">Зберегти</button>
       </div>
     </form>
   `);
 
   document.getElementById('debt-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const name = document.getElementById('d-name').value.trim();
-    const remaining_amount = parseAmountInput(document.getElementById('d-rem').value);
-    const monthly_payment = parseAmountInput(document.getElementById('d-mon').value);
-    const interest_rate = parseAmountInput(document.getElementById('d-rate').value) || 0;
-    const due_day = Math.min(31, Math.max(1, Number(document.getElementById('d-day').value) || 15));
-    const end_date = document.getElementById('d-end').value || null;
-
-    if (!name || !(remaining_amount >= 0) || !(monthly_payment >= 0)) {
-      showToast('Перевірте суми боргу');
-      return;
-    }
-
+    const payload = {
+      name: document.getElementById('d-name').value.trim(),
+      remaining_amount: fromCents(toCents(document.getElementById('d-rem').value)),
+      monthly_payment: fromCents(toCents(document.getElementById('d-mon').value)),
+      interest_rate: Number(String(document.getElementById('d-rate').value || '0').replace(',', '.')) || 0,
+      due_day: Math.min(31, Math.max(1, Number(document.getElementById('d-day').value) || 15))
+    };
+    if (!payload.name) return;
     try {
-      await backend.saveDebt({
-        name,
-        remaining_amount,
-        monthly_payment,
-        interest_rate,
-        due_day,
-        end_date,
-        category_id: existing?.category_id || defaultDebtCat
-      }, existing?.id || null);
+      await backend.saveDebt(payload, existing?.id || null);
       closeModal();
       await syncData({ silent: true });
-      showToast('Борг збережено');
+      showToast('Борг збережено ✓');
     } catch (err) {
       showToast(err.message);
     }
   });
 
-  document.getElementById('d-del')?.addEventListener('click', async () => {
-    await backend.deleteDebt(existing.id);
-    closeModal();
-    await syncData({ silent: true });
-    showToast('Борг видалено');
-  });
-}
-
-function openFixDebtBalanceModal(id) {
-  const debt = ui.data.debts.find((d) => d.id === id);
-  if (!debt) return;
-
-  openModal(`
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
-      <div style="font-weight:800;font-size:18px;">Виправити залишок боргу</div>
-      <button type="button" class="mini-btn" data-action="close-modal">Закрити</button>
-    </div>
-    <p style="margin:0 0 12px;font-size:13px;color:var(--muted);">
-      <b>${esc(debt.name)}</b>: оновлює лише актуальний залишок боргу (наприклад, після нарахування відсотків банком) без створення витрати.
-    </p>
-    <form id="fix-debt-form">
-      <div class="field">
-        <label>Новий фактичний залишок боргу (€)</label>
-        <input id="fix-debt-val" class="input amount-input-big tabular" type="text" inputmode="decimal" value="${esc(debt.remaining_amount)}" required />
-      </div>
-      <button type="submit" class="btn btn-primary btn-block">Оновити залишок</button>
-    </form>
-  `);
-
-  document.getElementById('fix-debt-form')?.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const val = parseAmountInput(document.getElementById('fix-debt-val').value);
-    if (!(val >= 0)) {
-      showToast('Введіть коректний залишок');
-      return;
-    }
-    try {
-      await backend.saveDebt({ remaining_amount: val }, debt.id);
-      closeModal();
-      await syncData({ silent: true });
-      showToast('Залишок боргу оновлено');
-    } catch (err) {
-      showToast(err.message);
-    }
-  });
-}
-
-/**
- * 5. МОДАЛЬНІ ВІКНА ЦІЛЕЙ ТА ПОВЕРНЕННЯ З ЦІЛІ
- */
-function openGoalModal(id = null) {
-  const existing = id ? ui.data.goals.find((g) => g.id === id) : null;
-
-  openModal(`
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
-      <div style="font-weight:800;font-size:18px;">${existing ? 'Змінити ціль' : 'Нова ціль'}</div>
-      <button type="button" class="mini-btn" data-action="close-modal">Закрити</button>
-    </div>
-
-    <form id="goal-form">
-      <div class="two-col">
-        <div class="field">
-          <label>Іконка</label>
-          <input id="g-icon" class="input" type="text" value="${esc(existing?.icon || '✈️')}" maxlength="4" />
-        </div>
-        <div class="field">
-          <label>Назва (Подорож, Подушка...)</label>
-          <input id="g-name" class="input" type="text" required value="${esc(existing?.name || '')}" />
-        </div>
-      </div>
-      <div class="two-col">
-        <div class="field">
-          <label>Потрібна сума (€)</label>
-          <input id="g-target" class="input tabular" type="text" inputmode="decimal" required value="${esc(existing?.target_amount ?? '')}" />
-        </div>
-        <div class="field">
-          <label>Кінцева дата</label>
-          <input id="g-date" class="input" type="date" value="${esc(existing?.target_date || '')}" />
-        </div>
-      </div>
-      <div style="display:flex;gap:8px;">
-        ${existing ? `<button type="button" id="g-del" class="btn btn-danger">Видалити</button>` : ''}
-        <button type="submit" class="btn btn-primary btn-block">Зберегти ціль</button>
-      </div>
-    </form>
-  `);
-
-  document.getElementById('goal-form')?.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const icon = document.getElementById('g-icon').value.trim() || '🎯';
-    const name = document.getElementById('g-name').value.trim();
-    const target_amount = parseAmountInput(document.getElementById('g-target').value);
-    const target_date = document.getElementById('g-date').value || null;
-    if (!name || !(target_amount > 0)) {
-      showToast('Вкажіть назву та потрібну суму');
-      return;
-    }
-    try {
-      await backend.saveGoal({ icon, name, target_amount, target_date }, existing?.id || null);
-      closeModal();
-      await syncData({ silent: true });
-      showToast('Ціль збережено');
-    } catch (err) {
-      showToast(err.message);
-    }
-  });
-
-  document.getElementById('g-del')?.addEventListener('click', async () => {
-    await backend.deleteGoal(existing.id);
-    closeModal();
-    await syncData({ silent: true });
-    showToast('Ціль видалено');
-  });
-}
-
-function openWithdrawGoalModal(goalId) {
-  const fin = computeFinancialState(ui.data, ui.selectedMonth, todayISO());
-  const goal = fin.goalsComputed.find((g) => g.id === goalId);
-  const me = getCurrentMember();
-  if (!goal) return;
-
-  openModal(`
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
-      <div style="font-weight:800;font-size:18px;">Повернути у вільні гроші</div>
-      <button type="button" class="mini-btn" data-action="close-modal">Закрити</button>
-    </div>
-    <p style="margin:0 0 12px;font-size:13px;color:var(--muted);">
-      У цілі <b>${esc(goal.name)}</b> зараз відкладено <b>${formatEuro(goal.savedAmount)}</b>. Повернення збільшить «Можна витратити».
-    </p>
-    <form id="withdraw-goal-form">
-      <div class="field">
-        <label>Сума повернення (€)</label>
-        <input id="wg-amt" class="input amount-input-big tabular" type="text" inputmode="decimal" required placeholder="0" />
-      </div>
-      <button type="submit" class="btn btn-primary btn-block">Повернути у вільні</button>
-    </form>
-  `);
-
-  document.getElementById('withdraw-goal-form')?.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const amt = parseAmountInput(document.getElementById('wg-amt').value);
-    if (!(amt > 0) || amt > goal.savedAmount) {
-      showToast(`Введіть суму до ${formatEuro(goal.savedAmount)}`);
-      return;
-    }
-    try {
-      await backend.createGoalAllocation({
-        goal_id: goal.id,
-        amount: -amt,
-        who_user_id: me?.user_id || null,
-        entry_date: todayISO(),
-        note: 'Повернено у вільні гроші'
-      });
-      closeModal();
-      await syncData({ silent: true });
-      showToast('Гроші повернено у вільні');
-    } catch (err) {
-      showToast(err.message);
-    }
-  });
-}
-
-/**
- * 6. КАТЕГОРІЇ (ДО 10 КАТЕГОРІЙ ВИТРАТ) ТА ПАРОЛЬ
- */
-function openCategoryModal(id = null, defaultKind = 'expense') {
-  const existing = id ? ui.data.categories.find((c) => c.id === id) : null;
-  const kind = existing ? existing.kind : defaultKind;
-
-  openModal(`
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
-      <div style="font-weight:800;font-size:18px;">${existing ? 'Змінити категорію' : 'Нова категорія'}</div>
-      <button type="button" class="mini-btn" data-action="close-modal">Закрити</button>
-    </div>
-    <form id="cat-form">
-      <div class="two-col">
-        <div class="field">
-          <label>Іконка</label>
-          <input id="c-icon" class="input" type="text" value="${esc(existing?.icon || '🛒')}" maxlength="4" />
-        </div>
-        <div class="field">
-          <label>Назва категорії</label>
-          <input id="c-name" class="input" type="text" required value="${esc(existing?.name || '')}" />
-        </div>
-      </div>
-      <div class="field">
-        <label>Ключові слова для голосу (через кому)</label>
-        <input id="c-kw" class="input" type="text" placeholder="продукти, лідл, хліб" value="${esc((existing?.keywords || []).join(', '))}" />
-      </div>
-      <div style="display:flex;gap:8px;">
-        ${existing ? `<button type="button" id="c-del" class="btn btn-danger">Видалити</button>` : ''}
-        <button type="submit" class="btn btn-primary btn-block">Зберегти</button>
-      </div>
-    </form>
-  `);
-
-  document.getElementById('cat-form')?.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const icon = document.getElementById('c-icon').value.trim() || '📦';
-    const name = document.getElementById('c-name').value.trim();
-    const keywords = document.getElementById('c-kw').value
-      .split(',')
-      .map((s) => s.trim().toLowerCase())
-      .filter(Boolean);
-    if (!name) return;
-    try {
-      await backend.saveCategory({ icon, name, kind, keywords }, existing?.id || null);
-      closeModal();
-      await syncData({ silent: true });
-      showToast('Категорію збережено');
-    } catch (err) {
-      showToast(err.message);
-    }
-  });
-
-  document.getElementById('c-del')?.addEventListener('click', async () => {
-    await backend.deleteCategory(existing.id);
-    closeModal();
-    await syncData({ silent: true });
-    showToast('Категорію видалено');
+  document.getElementById('d-del')?.addEventListener('click', () => {
+    openConfirmDeleteModal(
+      `Видалити борг «${existing.name}»?`,
+      () => backend.deleteDebt(existing.id)
+    );
   });
 }
 
 function openPasswordModal() {
   openModal(`
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
-      <div style="font-weight:800;font-size:18px;">Змінити мій пароль</div>
-      <button type="button" class="mini-btn" data-action="close-modal">Закрити</button>
+    <div class="modal-head">
+      <h2 class="modal-title">Змінити пароль</h2>
+      <button type="button" class="btn btn-sand btn-sm" data-action="close-modal">Закрити</button>
     </div>
     <form id="pw-form">
       <div class="field">
-        <label>Новий пароль (мінімум 8 символів)</label>
+        <label>Новий пароль (мін. 8 символів)</label>
         <input id="new-pw" class="input" type="password" minlength="8" required />
       </div>
       <button type="submit" class="btn btn-primary btn-block">Оновити пароль</button>
     </form>
   `);
-
   document.getElementById('pw-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const pw = document.getElementById('new-pw').value;
     try {
-      await backend.updatePassword(pw);
+      await backend.updatePassword(document.getElementById('new-pw').value);
       closeModal();
-      showToast('Пароль успішно оновлено ✓');
+      showToast('Пароль оновлено ✓');
     } catch (err) {
       showToast(err.message);
     }
   });
 }
 
-// =====================================================================
-// ЕКСПОРТ CSV ТА ГЛОБАЛЬНІ ПОДІЇ
-// =====================================================================
+// --- ОПЛАТА ПЛАТЕЖУ («Оплатити» → «✓») ---
+async function handlePayBill(kind, id, billingMonth, defaultAmountCents) {
+  const me = getCurrentMember();
+  let item = null;
+  let envelopeKey = 'fixed';
+  let recurringPaymentId = null;
+  let debtId = null;
+  let annualPaymentId = null;
+
+  if (kind === 'recurring') {
+    item = (ui.data.recurringPayments || []).find((r) => r.id === id);
+    recurringPaymentId = id;
+    debtId = item?.debt_id || null;
+    envelopeKey = 'fixed';
+  } else if (kind === 'debt') {
+    item = (ui.data.debts || []).find((d) => d.id === id);
+    debtId = id;
+    envelopeKey = 'fixed';
+  } else if (kind === 'annual') {
+    item = (ui.data.annualPayments || []).find((a) => a.id === id);
+    annualPaymentId = id;
+    envelopeKey = 'annual';
+  }
+
+  if (!item) return;
+
+  try {
+    await backend.createTransaction({
+      kind: 'expense',
+      amount_cents: defaultAmountCents,
+      envelope_key: envelopeKey,
+      who_user_id: me?.user_id || null,
+      entry_date: todayISO(),
+      billing_month: billingMonth || ui.selectedMonth,
+      note: item.name,
+      recurring_payment_id: recurringPaymentId,
+      debt_id: debtId,
+      annual_payment_id: annualPaymentId
+    });
+    await syncData({ silent: true });
+    showToast(`${item.name}: ✓`);
+  } catch (err) {
+    showToast(err.message || 'Помилка оплати');
+  }
+}
 
 function downloadCSV() {
   const csv = generateCSV(ui.data);
@@ -1643,16 +2003,16 @@ function downloadCSV() {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `simeyni-finansy-${todayISO()}.csv`;
+  a.download = `home-finance-${todayISO()}.csv`;
   document.body.appendChild(a);
   a.click();
   a.remove();
   URL.revokeObjectURL(url);
-  showToast('CSV-файл завантажено');
+  showToast('CSV завантажено');
 }
 
+// --- ГЛОБАЛЬНІ ПОДІЇ ---
 function bindGlobalEvents() {
-  // Форма входу
   document.getElementById('login-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const email = document.getElementById('login-email').value;
@@ -1667,9 +2027,10 @@ function bindGlobalEvents() {
       await backend.signIn(email, password);
       showAppShell();
       await syncData({ silent: true });
-      showToast('Ласкаво просимо!');
+      showToast('Успішний вхід ✓');
+      consumeLaunchAction();
     } catch (err) {
-      errBox.textContent = err.message || 'Помилка входу';
+      errBox.textContent = err.message || 'Невірний логін або пароль';
       errBox.classList.remove('hidden');
     } finally {
       btn.disabled = false;
@@ -1677,56 +2038,72 @@ function bindGlobalEvents() {
     }
   });
 
-  // Автооновлення при поверненні на вкладку iPhone / MacBook
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && backend.isAuthenticated() && backend.mode === 'cloud') {
       syncData({ silent: true });
     }
   });
 
-  // Пошук в Історії та форма Початкового залишку
   document.addEventListener('input', (e) => {
     if (e.target.id === 'history-search-input') {
       ui.historyQuery = e.target.value;
       const pos = e.target.selectionStart;
       renderAll();
-      const input = document.getElementById('history-search-input');
-      if (input) {
-        input.focus();
-        input.setSelectionRange(pos, pos);
+      const el = document.getElementById('history-search-input');
+      if (el) {
+        el.focus();
+        el.setSelectionRange(pos, pos);
       }
     }
   });
 
   document.addEventListener('submit', async (e) => {
-    if (e.target.id === 'initial-balance-form') {
+    if (e.target.id === 'budget-rules-form') {
       e.preventDefault();
-      const val = parseAmountInput(document.getElementById('init-bal-input').value);
-      if (Number.isNaN(val)) {
-        showToast('Введіть число');
-        return;
-      }
+      const fd = new FormData(e.target);
+      const current = normalizeBudgetRules(ui.data.settings?.budget_rules);
+      const nextRules = {
+        ...current,
+        selfPercentMin: Math.max(15, Number(fd.get('selfPercentMin')) || 15),
+        partnerSelfPercent: Math.max(0, Number(fd.get('partnerSelfPercent')) || 15),
+        partnerFoodCapCents: toCents(fd.get('partnerFoodCap')),
+        switchMonth: String(fd.get('switchMonth') || '2027-04'),
+        reserveGoalCents: toCents(fd.get('reserveGoal')),
+        unplannedLimitCents: toCents(fd.get('unplannedLimit')),
+        vladPlanBeforeSwitch: {
+          ...current.vladPlanBeforeSwitch,
+          fixedCents: toCents(fd.get('fixedDefault')),
+          annualCents: toCents(fd.get('annualBefore')),
+          fuelCents: toCents(fd.get('fuelCents'))
+        },
+        vladPlanFromSwitch: {
+          ...current.vladPlanFromSwitch,
+          fixedCents: toCents(fd.get('fixedDefault')),
+          annualCents: toCents(fd.get('annualFrom')),
+          fuelCents: toCents(fd.get('fuelCents')),
+          reserveCents: toCents(fd.get('reserveFrom'))
+        }
+      };
       try {
-        await backend.updateSettings({ initial_balance: val });
+        await backend.updateSettings({ budget_rules: nextRules });
         await syncData({ silent: true });
-        showToast('Початковий залишок збережено ✓');
+        showToast('Правила збережено ✓');
       } catch (err) {
-        showToast(err.message);
+        showToast(err.message || 'Помилка збереження');
       }
     }
   });
 
-  // Закриття модалки по кліку на фон
   document.getElementById('modal-root')?.addEventListener('click', (e) => {
     if (e.target.id === 'modal-root') closeModal();
   });
 
-  // Делегування кліків
   document.addEventListener('click', async (e) => {
     const tabBtn = e.target.closest('[data-tab]');
     if (tabBtn) {
       ui.activeTab = tabBtn.dataset.tab;
       renderAll();
+      window.scrollTo({ top: 0, behavior: 'auto' });
       return;
     }
 
@@ -1738,109 +2115,74 @@ function bindGlobalEvents() {
       const slot = actEl.dataset.slot;
       document.getElementById('login-email').value = slot === '2' ? 'partner2@home.budget' : 'partner1@home.budget';
       document.getElementById('login-password').focus();
-    } else if (act === 'enter-test-sandbox') {
-      backend.loadSpecTestScenario(false);
-      ui.selectedMonth = todayISO().slice(0, 7);
+    } else if (act === 'enter-local-mode') {
+      backend.enterLocalMode(1);
       showAppShell();
       await syncData({ silent: true });
-      showToast('Завантажено ТЕСТ із ТЗ (Крок 1: 700 €)');
-    } else if (act === 'load-spec-step1') {
-      backend.loadSpecTestScenario(false);
-      await syncData({ silent: true });
-      showToast('ТЕСТ Крок 1: На рахунку 1100 €, Борг 1800 €, Вільно 700 €');
-    } else if (act === 'load-spec-step2') {
-      backend.loadSpecTestScenario(true);
-      await syncData({ silent: true });
-      showToast('ТЕСТ Крок 2: Квиток 150 € з Подорожі → Рахунок 950 €, Ціль 150 €, Вільно 700 €');
+      consumeLaunchAction();
     } else if (act === 'prev-month') {
       ui.selectedMonth = shiftMonth(ui.selectedMonth, -1);
       renderAll();
     } else if (act === 'next-month') {
       ui.selectedMonth = shiftMonth(ui.selectedMonth, 1);
       renderAll();
-    } else if (act === 'open-entry') {
-      openEntryModal();
+    } else if (act === 'open-income') {
+      openIncomeModal();
+    } else if (act === 'open-expense') {
+      openExpenseModal();
+    } else if (act === 'open-voice') {
+      openVoiceModal();
+    } else if (act === 'copy-voice-shortcut') {
+      const shortcutUrl = `${window.location.origin}${window.location.pathname}?action=voice`;
+      const ok = await copyTextToClipboard(shortcutUrl);
+      showToast(ok ? 'Посилання скопійовано ✓' : shortcutUrl);
     } else if (act === 'close-modal') {
       closeModal();
+    } else if (act === 'pay-bill') {
+      await handlePayBill(
+        actEl.dataset.kind,
+        Number(actEl.dataset.id),
+        actEl.dataset.month,
+        Number(actEl.dataset.amtCents)
+      );
+    } else if (act === 'filter-by-envelope') {
+      ui.historyFilter = actEl.dataset.env;
+      ui.activeTab = 'history';
+      renderAll();
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    } else if (act === 'history-filter') {
+      ui.historyFilter = actEl.dataset.val;
+      renderAll();
+    } else if (act === 'edit-tx') {
+      const tx = (ui.data.transactions || []).find((t) => t.id === Number(actEl.dataset.id));
+      if (!tx) return;
+      if (tx.kind === 'income') {
+        openConfirmDeleteModal(
+          `Видалити дохід ${formatEuroCents(toCents(tx.amount))} (${tx.entry_date})?`,
+          () => backend.deleteTransaction(tx.id)
+        );
+      } else {
+        openExpenseModal(tx);
+      }
+    } else if (act === 'open-fixed-modal') {
+      openFixedModal(actEl.dataset.id ? Number(actEl.dataset.id) : null);
+    } else if (act === 'open-annual-modal') {
+      openAnnualModal(actEl.dataset.id ? Number(actEl.dataset.id) : null);
+    } else if (act === 'open-debt-modal') {
+      openDebtModal(actEl.dataset.id ? Number(actEl.dataset.id) : null);
     } else if (act === 'export-csv') {
       downloadCSV();
     } else if (act === 'sync-now') {
       await syncData({ silent: false });
-    } else if (act === 'mark-paid-modal') {
-      openMarkPaidModal(actEl.dataset.kind, Number(actEl.dataset.id));
-    } else if (act === 'quick-goal-alloc') {
-      openEntryModal({ mode: 'goal', goalId: Number(actEl.dataset.goalId) });
-    } else if (act === 'spend-from-goal') {
-      const gid = Number(actEl.dataset.goalId);
-      const goal = ui.data.goals.find((g) => g.id === gid);
-      const travelCat = ui.data.categories.find((c) => c.kind === 'expense' && goal && c.name.toLowerCase().includes(goal.name.toLowerCase().slice(0, 4)));
-      openEntryModal({
-        mode: 'expense',
-        paidFromGoalId: gid,
-        categoryId: travelCat?.id || null
-      });
-    } else if (act === 'withdraw-goal-alloc') {
-      openWithdrawGoalModal(Number(actEl.dataset.goalId));
-    } else if (act === 'edit-tx') {
-      const tx = ui.data.transactions.find((t) => t.id === Number(actEl.dataset.id));
-      if (tx) {
-        openEntryModal({
-          editTxId: tx.id,
-          mode: tx.kind,
-          amount: tx.amount,
-          categoryId: tx.category_id,
-          paidFromGoalId: tx.paid_from_goal_id,
-          whoUserId: tx.who_user_id,
-          entryDate: tx.entry_date,
-          note: tx.note
-        });
-      }
-    } else if (act === 'edit-goal-alloc') {
-      const ga = ui.data.goalAllocations.find((g) => g.id === Number(actEl.dataset.id));
-      if (ga) {
-        openEntryModal({
-          editGoalAllocId: ga.id,
-          mode: 'goal',
-          amount: ga.amount,
-          goalId: ga.goal_id,
-          whoUserId: ga.who_user_id,
-          entryDate: ga.entry_date,
-          note: ga.note
-        });
-      }
-    } else if (act === 'filter-kind') {
-      ui.historyFilter = actEl.dataset.val;
-      renderAll();
-    } else if (act === 'filter-who') {
-      ui.historyWho = actEl.dataset.val;
-      renderAll();
-    } else if (act === 'open-recurring-modal') {
-      openRecurringModal(actEl.dataset.id ? Number(actEl.dataset.id) : null);
-    } else if (act === 'open-debt-modal') {
-      openDebtModal(actEl.dataset.id ? Number(actEl.dataset.id) : null);
-    } else if (act === 'fix-debt-balance') {
-      openFixDebtBalanceModal(Number(actEl.dataset.id));
-    } else if (act === 'open-goal-modal') {
-      openGoalModal(actEl.dataset.id ? Number(actEl.dataset.id) : null);
-    } else if (act === 'open-cat-modal') {
-      openCategoryModal(actEl.dataset.id ? Number(actEl.dataset.id) : null, actEl.dataset.kind || 'expense');
-    } else if (act === 'save-member-name') {
-      const uid = actEl.dataset.uid;
-      const input = document.getElementById(`member-name-${uid}`);
-      if (!input) return;
+    } else if (act === 'set-voice-lang') {
+      const val = actEl.dataset.val;
+      localStorage.setItem('hf_voice_lang', val);
       try {
-        await backend.updateMemberName(uid, input.value);
+        await backend.updateSettings({ voice_lang: val });
         await syncData({ silent: true });
-        showToast('Ім\'я оновлено ✓');
-      } catch (err) {
-        showToast(err.message);
+      } catch {
+        renderAll();
       }
-    } else if (act === 'switch-local-user') {
-      backend.enterLocalMode(Number(actEl.dataset.slot));
-      await syncData({ silent: true });
-      showToast('Активного учасника перемкнено');
-    } else if (act === 'open-password-modal') {
-      openPasswordModal();
     } else if (act === 'set-voice-mode') {
       const val = actEl.dataset.val;
       localStorage.setItem('hf_voice_mode_pref', val);
@@ -1850,15 +2192,62 @@ function bindGlobalEvents() {
       } catch {
         renderAll();
       }
-      showToast('Режим голосу збережено');
-    } else if (act === 'toggle-theme') {
-      applyTheme(ui.theme === 'dark' ? 'light' : 'dark');
-      renderAll();
+    } else if (act === 'delete-word-rule') {
+      openConfirmDeleteModal(
+        `Видалити правило для слова «${actEl.dataset.kw}»?`,
+        () => backend.deleteWordRule(Number(actEl.dataset.id))
+      );
+    } else if (act === 'save-member-name') {
+      const uid = actEl.dataset.uid;
+      const input = document.getElementById(`member-name-${uid}`);
+      if (!input) return;
+      try {
+        await backend.updateMember(uid, { display_name: input.value });
+        await syncData({ silent: true });
+        showToast("Ім'я оновлено ✓");
+      } catch (err) {
+        showToast(err.message);
+      }
+    } else if (act === 'seed-defaults') {
+      try {
+        await backend.seedDefaultsIfEmpty(ui.data);
+        await syncData({ silent: true });
+        showToast('Стандартні платежі додано ✓');
+      } catch (err) {
+        showToast(err.message);
+      }
+    } else if (act === 'switch-local-user') {
+      backend.enterLocalMode(Number(actEl.dataset.slot));
+      await syncData({ silent: true });
+      showToast('Активного учасника змінено');
+    } else if (act === 'load-local-demo') {
+      backend.loadSpecTestA();
+      ui.selectedMonth = '2027-01';
+      ui.activeTab = 'home';
+      await syncData({ silent: true });
+      window.scrollTo({ top: 0, behavior: 'auto' });
+      showToast('Демо завантажено');
+    } else if (act === 'reset-local-demo') {
+      openConfirmDeleteModal(
+        'Скинути всі локальні записи на цьому пристрої?',
+        async () => { backend.resetLocalState(); }
+      );
+    } else if (act === 'open-password-modal') {
+      openPasswordModal();
     } else if (act === 'logout') {
       await backend.signOut();
       showAuthScreen();
     }
   });
 }
+
+// Експортуємо для перевірки у браузерних тестах без зайвих UI-написів
+window.__hfApp = {
+  getState: () => ui.data,
+  setMonth: (m) => { ui.selectedMonth = m; renderAll(); },
+  openVoiceModal,
+  openIncomeModal,
+  openExpenseModal
+};
 
 boot();

@@ -1,60 +1,168 @@
 /**
- * Легкий клієнт Supabase (Auth + PostgREST) без зовнішніх бібліотек
- * + локальний офлайн/тестовий режим із ідентичною бізнес-логікою.
+ * Легкий клієнт Supabase (Auth + PostgREST із пагінацією понад 1000 записів)
+ * без зовнішніх бібліотек + локальний режим із ідентичною бізнес-логікою.
  */
+import {
+  DEFAULT_ANNUAL_PAYMENTS,
+  DEFAULT_BUDGET_RULES,
+  DEFAULT_FIXED_PAYMENTS,
+  fromCents,
+  previewIncomeDistribution,
+  toCents
+} from './accounting.js';
 
 export const SUPABASE_URL = 'https://fasdlumkpacavdnirwxd.supabase.co';
 export const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_qGcDMxdSlYEpyl3qbBGuqQ_IlT_YddW';
 
 const SESSION_STORAGE_KEY = 'hf_supabase_session_v1';
-const CACHE_STORAGE_KEY = 'hf_cloud_cache_v1';
-const LOCAL_SANDBOX_KEY = 'hf_local_sandbox_v1';
+const CACHE_STORAGE_KEY = 'hf_cloud_cache_v2';
+const LOCAL_SANDBOX_KEY = 'hf_local_sandbox_v2';
 const MODE_STORAGE_KEY = 'hf_app_mode_v1'; // 'cloud' | 'local'
 
+const memStorage = new Map();
+const safeStorage = {
+  getItem(key) {
+    try {
+      if (typeof localStorage !== 'undefined') return localStorage.getItem(key);
+    } catch { /* ignore */ }
+    return memStorage.has(key) ? memStorage.get(key) : null;
+  },
+  setItem(key, val) {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(key, val);
+        return;
+      }
+    } catch { /* ignore */ }
+    memStorage.set(key, String(val));
+  },
+  removeItem(key) {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem(key);
+        return;
+      }
+    } catch { /* ignore */ }
+    memStorage.delete(key);
+  }
+};
+
+/**
+ * Чистий помічник пагінації: завантажує ВСІ рядки порціями по pageSize (без ліміту 1000).
+ */
+export async function fetchAllPages(fetchPage, pageSize = 1000) {
+  const all = [];
+  let offset = 0;
+  while (true) {
+    const batch = await fetchPage(offset, offset + pageSize - 1);
+    const rows = Array.isArray(batch) ? batch : [];
+    all.push(...rows);
+    if (rows.length < pageSize) break;
+    offset += pageSize;
+  }
+  return all;
+}
+
 const DEFAULT_CATEGORIES = [
-  { id: 1, name: 'Продукти', icon: '🛒', kind: 'expense', sort_order: 1, is_active: true, keywords: ['продукти', 'їжа', 'супермаркет', 'магазин', 'лідл', 'lidl', 'mercadona', 'меркадона', 'хліб', 'молоко'] },
-  { id: 2, name: 'Житло й комуналка', icon: '🏠', kind: 'expense', sort_order: 2, is_active: true, keywords: ['житло', 'оренда', 'квартира', 'комуналка', 'світло', 'вода', 'газ', 'інтернет'] },
-  { id: 3, name: 'Кафе та їжа поза домом', icon: '☕', kind: 'expense', sort_order: 3, is_active: true, keywords: ['кафе', 'ресторан', 'кава', 'обід', 'вечеря', 'піца', 'суші', 'доставка'] },
-  { id: 4, name: 'Транспорт', icon: '🚗', kind: 'expense', sort_order: 4, is_active: true, keywords: ['транспорт', 'бензин', 'паливо', 'метро', 'автобус', 'таксі', 'uber', 'bolt', 'парковка'] },
-  { id: 5, name: 'Дім і побут', icon: '🏡', kind: 'expense', sort_order: 5, is_active: true, keywords: ['дім', 'побут', 'хімія', 'ікеа', 'ikea', 'ремонт', 'меблі'] },
-  { id: 6, name: 'Здоров\'я', icon: '💊', kind: 'expense', sort_order: 6, is_active: true, keywords: ['здоров\'я', 'аптека', 'ліки', 'лікар', 'стоматолог'] },
-  { id: 7, name: 'Одяг і речі', icon: '👕', kind: 'expense', sort_order: 7, is_active: true, keywords: ['одяг', 'взуття', 'речі', 'zara', 'куртка'] },
-  { id: 8, name: 'Подорожі', icon: '✈️', kind: 'expense', sort_order: 8, is_active: true, keywords: ['подорож', 'подорожі', 'квиток', 'квитки', 'готель', 'літак', 'відпустка'] },
-  { id: 9, name: 'Борги й кредити', icon: '🏦', kind: 'expense', sort_order: 9, is_active: true, keywords: ['борг', 'кредит', 'позика', 'розстрочка'] },
-  { id: 10, name: 'Інше', icon: '📦', kind: 'expense', sort_order: 10, is_active: true, keywords: ['інше', 'різне', 'подарунок', 'підписка'] },
-  { id: 11, name: 'Зарплата', icon: '💼', kind: 'income', sort_order: 1, is_active: true, keywords: ['зарплата', 'зп', 'аванс', 'оклад'] },
-  { id: 12, name: 'Додатковий дохід', icon: '💶', kind: 'income', sort_order: 2, is_active: true, keywords: ['дохід', 'підробіток', 'фріланс', 'бонус', 'премія'] },
-  { id: 13, name: 'Повернення / Подарунок', icon: '🎁', kind: 'income', sort_order: 3, is_active: true, keywords: ['повернення', 'подарунок', 'кешбек'] }
+  { id: 1, name: 'Продукти', icon: '🛒', kind: 'expense', sort_order: 1, is_active: true, keywords: ['продукти', 'їжа', 'лідл', 'lidl', 'mercadona', 'меркадона'] },
+  { id: 2, name: 'Житло й комуналка', icon: '🏠', kind: 'expense', sort_order: 2, is_active: true, keywords: ['житло', 'іпотека', 'комуналка', 'світло', 'вода'] },
+  { id: 3, name: 'Кафе', icon: '☕', kind: 'expense', sort_order: 3, is_active: true, keywords: ['кафе', 'кава', 'ресторан'] },
+  { id: 4, name: 'Транспорт', icon: '🚗', kind: 'expense', sort_order: 4, is_active: true, keywords: ['заправка', 'бензин', 'gasolina', 'пальне'] },
+  { id: 9, name: 'Борги й кредити', icon: '🏦', kind: 'expense', sort_order: 9, is_active: true, keywords: ['борг', 'кредит', 'позика', 'іпотека'] },
+  { id: 10, name: 'Інше', icon: '📦', kind: 'expense', sort_order: 10, is_active: true, keywords: ['інше'] },
+  { id: 11, name: 'Зарплата', icon: '💼', kind: 'income', sort_order: 1, is_active: true, keywords: ['зарплата', 'дохід'] }
 ];
 
+function buildDefaultFixedAndDebts(startId = 100) {
+  const debts = [];
+  const recurringPayments = [];
+  let nextId = startId;
+
+  const defaultDebtBalances = {
+    'Іпотека': 95000,
+    'Позика за авто': 6400,
+    'Зуби': 3120
+  };
+
+  for (const fp of DEFAULT_FIXED_PAYMENTS) {
+    let debtId = null;
+    if (fp.linkedDebt) {
+      debtId = nextId++;
+      debts.push({
+        id: debtId,
+        name: fp.name,
+        remaining_amount: defaultDebtBalances[fp.name] ?? fromCents(fp.amountCents * 12),
+        monthly_payment: fromCents(fp.amountCents),
+        interest_rate: 0,
+        due_day: fp.due_day,
+        end_date: fp.duration_months ? '2028-12-31' : null,
+        category_id: 9,
+        is_active: true
+      });
+    }
+    recurringPayments.push({
+      id: nextId++,
+      name: fp.name,
+      amount: fromCents(fp.amountCents),
+      due_day: fp.due_day,
+      category_id: fp.linkedDebt ? 9 : 2,
+      rollover_unused: Boolean(fp.rollover_unused),
+      interval_months: fp.interval_months || 1,
+      start_month: fp.start_month || '2027-01',
+      duration_months: fp.duration_months ?? null,
+      debt_id: debtId,
+      is_active: true
+    });
+  }
+
+  return { debts, recurringPayments, nextId };
+}
+
 function createInitialLocalState() {
+  const { debts, recurringPayments, nextId } = buildDefaultFixedAndDebts(100);
+  const annualPayments = DEFAULT_ANNUAL_PAYMENTS.map((ap, i) => ({
+    id: 300 + i,
+    name: ap.name,
+    amount_cents: ap.amount_cents,
+    due_months: [...ap.due_months],
+    is_active: true,
+    created_at: new Date().toISOString()
+  }));
+
   return {
-    nextId: 500,
+    nextId: Math.max(nextId, 500),
     currentUserId: 'local-user-1',
-    settings: { id: 1, initial_balance: 0, voice_mode: 'keyboard' },
+    settings: {
+      id: 1,
+      initial_balance: 0,
+      voice_mode: 'keyboard',
+      voice_lang: 'uk',
+      budget_rules: JSON.parse(JSON.stringify(DEFAULT_BUDGET_RULES))
+    },
     members: [
-      { user_id: 'local-user-1', slot: 1, display_name: 'Вхід 1' },
-      { user_id: 'local-user-2', slot: 2, display_name: 'Вхід 2' }
+      { user_id: 'local-user-1', slot: 1, display_name: 'Влад', income_role: 'primary' },
+      { user_id: 'local-user-2', slot: 2, display_name: 'Партнерка', income_role: 'partner' }
     ],
     categories: JSON.parse(JSON.stringify(DEFAULT_CATEGORIES)),
-    recurringPayments: [],
-    debts: [],
-    goals: [],
-    goalAllocations: [],
+    recurringPayments,
+    debts,
+    annualPayments,
+    incomeAllocations: [],
+    wordRules: [],
     transactions: []
   };
 }
 
 class DataBackend {
   constructor() {
-    this.mode = localStorage.getItem(MODE_STORAGE_KEY) || 'cloud';
+    this.mode = safeStorage.getItem(MODE_STORAGE_KEY) || 'cloud';
     this.session = this._loadJSON(SESSION_STORAGE_KEY, null);
     this.localState = this._loadJSON(LOCAL_SANDBOX_KEY, null) || createInitialLocalState();
   }
 
   _loadJSON(key, fallback) {
     try {
-      const raw = localStorage.getItem(key);
+      const raw = safeStorage.getItem(key);
       return raw ? JSON.parse(raw) : fallback;
     } catch {
       return fallback;
@@ -63,10 +171,8 @@ class DataBackend {
 
   _saveJSON(key, value) {
     try {
-      localStorage.setItem(key, JSON.stringify(value));
-    } catch {
-      // ignore quota errors
-    }
+      safeStorage.setItem(key, JSON.stringify(value));
+    } catch { /* ignore quota errors */ }
   }
 
   isAuthenticated() {
@@ -84,184 +190,62 @@ class DataBackend {
 
   enterLocalMode(userSlot = 1) {
     this.mode = 'local';
-    localStorage.setItem(MODE_STORAGE_KEY, 'local');
-    if (!this.localState) this.localState = createInitialLocalState();
+    safeStorage.setItem(MODE_STORAGE_KEY, 'local');
+    if (!this.localState || !this.localState.annualPayments) {
+      this.localState = createInitialLocalState();
+    }
     this.localState.currentUserId = userSlot === 2 ? 'local-user-2' : 'local-user-1';
     this._saveJSON(LOCAL_SANDBOX_KEY, this.localState);
   }
 
-  /**
-   * Завантажує точний тестовий сценарій із ТЗ у локальний пісочниці-режим для миттєвої перевірки.
-   */
-  loadSpecTestScenario(includeTicketStep = false) {
+  resetLocalState() {
     this.enterLocalMode(1);
-    const today = new Date().toISOString().slice(0, 10);
-    const currentMonth = today.slice(0, 7);
-    const targetGoalDate = `${Number(today.slice(0, 4)) + 1}-${today.slice(5, 7)}-01`;
+    this.localState = createInitialLocalState();
+    this._saveJSON(LOCAL_SANDBOX_KEY, this.localState);
+  }
 
+  /**
+   * Заповнює локальний режим чистим сценарієм із TASK.md (січень 2027, Влад 2 000 €).
+   */
+  loadSpecTestA() {
+    this.enterLocalMode(1);
     const st = createInitialLocalState();
-    st.settings.initial_balance = 0;
-
-    // Доходи 1500 + 1000
-    st.transactions.push(
-      {
-        id: 101,
-        kind: 'income',
-        amount: 1500,
-        category_id: 11,
-        who_user_id: 'local-user-1',
-        entry_date: today,
-        note: 'Дохід 1',
-        paid_from_goal_id: null,
-        goal_covered_amount: 0,
-        recurring_payment_id: null,
-        debt_id: null,
-        billing_month: null,
-        created_at: new Date().toISOString()
-      },
-      {
-        id: 102,
-        kind: 'income',
-        amount: 1000,
-        category_id: 11,
-        who_user_id: 'local-user-2',
-        entry_date: today,
-        note: 'Дохід 2',
-        paid_from_goal_id: null,
-        goal_covered_amount: 0,
-        recurring_payment_id: null,
-        debt_id: null,
-        billing_month: null,
-        created_at: new Date().toISOString()
-      }
-    );
-
-    // Витрати 1200 (розбиті на 3 категорії для Топ-5: 600 + 400 + 200 = 1200)
-    st.transactions.push(
-      {
-        id: 103,
-        kind: 'expense',
-        amount: 600,
-        category_id: 1,
-        who_user_id: 'local-user-1',
-        entry_date: today,
-        note: 'Продукти за місяць',
-        paid_from_goal_id: null,
-        goal_covered_amount: 0,
-        recurring_payment_id: null,
-        debt_id: null,
-        billing_month: null,
-        created_at: new Date().toISOString()
-      },
-      {
-        id: 104,
-        kind: 'expense',
-        amount: 400,
-        category_id: 2,
-        who_user_id: 'local-user-1',
-        entry_date: today,
-        note: 'Оренда',
-        paid_from_goal_id: null,
-        goal_covered_amount: 0,
-        recurring_payment_id: null,
-        debt_id: null,
-        billing_month: null,
-        created_at: new Date().toISOString()
-      },
-      {
-        id: 105,
-        kind: 'expense',
-        amount: 200,
-        category_id: 4,
-        who_user_id: 'local-user-2',
-        entry_date: today,
-        note: 'Транспорт',
-        paid_from_goal_id: null,
-        goal_covered_amount: 0,
-        recurring_payment_id: null,
-        debt_id: null,
-        billing_month: null,
-        created_at: new Date().toISOString()
-      }
-    );
-
-    // Борг 2000, сплачено 200 -> залишок 1800
-    st.debts.push({
-      id: 201,
-      name: 'Кредит',
-      remaining_amount: 1800,
-      monthly_payment: 200,
-      interest_rate: 8,
-      due_day: 15,
-      end_date: targetGoalDate,
-      category_id: 9,
-      is_active: true
+    const monthKey = '2027-01';
+    const dist = previewIncomeDistribution({
+      amountCents: 200000,
+      role: 'primary',
+      monthKey,
+      alreadyAllocatedMonth: {},
+      rules: st.settings.budget_rules
     });
+    const txId = ++st.nextId;
     st.transactions.push({
-      id: 106,
-      kind: 'expense',
-      amount: 200,
-      category_id: 9,
+      id: txId,
+      kind: 'income',
+      amount: 2000,
+      category_id: 11,
       who_user_id: 'local-user-1',
-      entry_date: today,
-      note: 'Платіж за боргом: Кредит',
-      paid_from_goal_id: null,
-      goal_covered_amount: 0,
+      entry_date: '2027-01-05',
+      billing_month: monthKey,
+      envelope_key: null,
+      is_unplanned: false,
+      unplanned_urgent: false,
+      annual_payment_id: null,
       recurring_payment_id: null,
-      debt_id: 201,
-      billing_month: currentMonth,
+      debt_id: null,
+      note: 'Зарплата',
       created_at: new Date().toISOString()
     });
-
-    // На подорож відкладено 300
-    st.goals.push({
-      id: 301,
-      name: 'Подорож',
-      icon: '✈️',
-      target_amount: 1500,
-      target_date: targetGoalDate,
-      is_archived: false
-    });
-    st.goalAllocations.push({
-      id: 401,
-      goal_id: 301,
-      amount: 300,
-      who_user_id: 'local-user-1',
-      entry_date: today,
-      note: 'Відкладено на подорож',
-      created_at: new Date().toISOString()
-    });
-
-    // Ще не сплачено цього місяця: 100
-    st.recurringPayments.push({
-      id: 501,
-      name: 'Комуналка',
-      amount: 100,
-      due_day: 28,
-      category_id: 2,
-      is_active: true
-    });
-
-    // Опціонально Крок 2: квиток 150 із цілі «Подорож»
-    if (includeTicketStep) {
-      st.transactions.push({
-        id: 107,
-        kind: 'expense',
-        amount: 150,
-        category_id: 8,
-        who_user_id: 'local-user-2',
-        entry_date: today,
-        note: 'Квиток',
-        paid_from_goal_id: 301,
-        goal_covered_amount: 150,
-        recurring_payment_id: null,
-        debt_id: null,
-        billing_month: null,
+    for (const a of dist.allocations) {
+      st.incomeAllocations.push({
+        id: ++st.nextId,
+        transaction_id: txId,
+        billing_month: monthKey,
+        envelope_key: a.envelopeKey,
+        amount_cents: a.amountCents,
         created_at: new Date().toISOString()
       });
     }
-
-    st.nextId = 700;
     this.localState = st;
     this._saveJSON(LOCAL_SANDBOX_KEY, this.localState);
   }
@@ -270,7 +254,7 @@ class DataBackend {
     const res = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=password`, {
       method: 'POST',
       headers: {
-        'apikey': SUPABASE_PUBLISHABLE_KEY,
+        apikey: SUPABASE_PUBLISHABLE_KEY,
         'Content-Type': 'application/json'
       },
       body: JSON.stringify({ email: email.trim(), password })
@@ -282,7 +266,7 @@ class DataBackend {
     }
 
     this.mode = 'cloud';
-    localStorage.setItem(MODE_STORAGE_KEY, 'cloud');
+    safeStorage.setItem(MODE_STORAGE_KEY, 'cloud');
     this.session = {
       access_token: data.access_token,
       refresh_token: data.refresh_token,
@@ -298,7 +282,7 @@ class DataBackend {
     const res = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=refresh_token`, {
       method: 'POST',
       headers: {
-        'apikey': SUPABASE_PUBLISHABLE_KEY,
+        apikey: SUPABASE_PUBLISHABLE_KEY,
         'Content-Type': 'application/json'
       },
       body: JSON.stringify({ refresh_token: this.session.refresh_token })
@@ -336,10 +320,10 @@ class DataBackend {
 
   signOutLocal() {
     this.session = null;
-    localStorage.removeItem(SESSION_STORAGE_KEY);
+    safeStorage.removeItem(SESSION_STORAGE_KEY);
     if (this.mode === 'local') {
       this.mode = 'cloud';
-      localStorage.setItem(MODE_STORAGE_KEY, 'cloud');
+      safeStorage.setItem(MODE_STORAGE_KEY, 'cloud');
     }
   }
 
@@ -363,16 +347,19 @@ class DataBackend {
 
   _headers(extra = {}) {
     return {
-      'apikey': SUPABASE_PUBLISHABLE_KEY,
-      'Authorization': `Bearer ${this.session?.access_token || ''}`,
+      apikey: SUPABASE_PUBLISHABLE_KEY,
+      Authorization: `Bearer ${this.session?.access_token || ''}`,
       'Content-Type': 'application/json',
       ...extra
     };
   }
 
-  async _rest(path, { method = 'GET', body = null, prefer = 'return=representation' } = {}, retried = false) {
+  async _rest(path, { method = 'GET', body = null, prefer = 'return=representation', extraHeaders = {} } = {}, retried = false) {
     await this._ensureFreshToken();
-    const headers = this._headers(method !== 'GET' ? { 'Prefer': prefer } : {});
+    const headers = this._headers({
+      ...(method !== 'GET' ? { Prefer: prefer } : {}),
+      ...extraHeaders
+    });
     const res = await fetch(`${SUPABASE_URL}/rest/v1/${path}`, {
       method,
       headers,
@@ -381,7 +368,7 @@ class DataBackend {
 
     if (res.status === 401 && !retried && this.session?.refresh_token) {
       await this.refreshSession();
-      return this._rest(path, { method, body, prefer }, true);
+      return this._rest(path, { method, body, prefer, extraHeaders }, true);
     }
 
     if (res.status === 204) return null;
@@ -393,10 +380,23 @@ class DataBackend {
     return data;
   }
 
+  /**
+   * Завантажує ВСІ рядки таблиці порціями по pageSize (усуває ліміт PostgREST 1000).
+   */
+  async _restAll(path, pageSize = 1000) {
+    return fetchAllPages(
+      (from, to) => this._rest(path, {
+        extraHeaders: {
+          'Range-Unit': 'items',
+          Range: `${from}-${to}`
+        }
+      }),
+      pageSize
+    );
+  }
+
   getCachedSnapshot() {
-    if (this.mode === 'local') {
-      return this._cloneLocalSnapshot();
-    }
+    if (this.mode === 'local') return this._cloneLocalSnapshot();
     return this._loadJSON(CACHE_STORAGE_KEY, null);
   }
 
@@ -408,16 +408,15 @@ class DataBackend {
       categories: s.categories,
       recurringPayments: s.recurringPayments,
       debts: s.debts,
-      goals: s.goals,
-      goalAllocations: s.goalAllocations,
-      transactions: s.transactions
+      annualPayments: s.annualPayments || [],
+      incomeAllocations: s.incomeAllocations || [],
+      wordRules: s.wordRules || [],
+      transactions: s.transactions || []
     }));
   }
 
   async fetchAllData() {
-    if (this.mode === 'local') {
-      return this._cloneLocalSnapshot();
-    }
+    if (this.mode === 'local') return this._cloneLocalSnapshot();
 
     const [
       settingsArr,
@@ -425,28 +424,37 @@ class DataBackend {
       categories,
       recurringPayments,
       debts,
-      goals,
-      goalAllocations,
+      annualPayments,
+      incomeAllocations,
+      wordRules,
       transactions
     ] = await Promise.all([
       this._rest('household_settings?select=*&limit=1'),
-      this._rest('household_members?select=*&order=slot.asc'),
-      this._rest('categories?select=*&order=kind.asc,sort_order.asc,id.asc'),
-      this._rest('recurring_payments?select=*&order=due_day.asc,id.asc'),
-      this._rest('debts?select=*&order=id.asc'),
-      this._rest('goals?select=*&order=id.asc'),
-      this._rest('goal_allocations?select=*&order=entry_date.desc,id.desc'),
-      this._rest('transactions?select=*&order=entry_date.desc,id.desc')
+      this._restAll('household_members?select=*&order=slot.asc'),
+      this._restAll('categories?select=*&order=kind.asc,sort_order.asc,id.asc'),
+      this._restAll('recurring_payments?select=*&order=due_day.asc,id.asc'),
+      this._restAll('debts?select=*&order=id.asc'),
+      this._restAll('annual_payments?select=*&order=id.asc'),
+      this._restAll('income_allocations?select=*&order=billing_month.desc,id.desc'),
+      this._restAll('word_envelope_rules?select=*&order=keyword.asc'),
+      this._restAll('transactions?select=*&order=entry_date.desc,id.desc')
     ]);
 
     const snapshot = {
-      settings: settingsArr?.[0] || { id: 1, initial_balance: 0, voice_mode: 'keyboard' },
+      settings: settingsArr?.[0] || {
+        id: 1,
+        initial_balance: 0,
+        voice_mode: 'keyboard',
+        voice_lang: 'uk',
+        budget_rules: DEFAULT_BUDGET_RULES
+      },
       members: members || [],
       categories: categories || [],
       recurringPayments: recurringPayments || [],
       debts: debts || [],
-      goals: goals || [],
-      goalAllocations: goalAllocations || [],
+      annualPayments: annualPayments || [],
+      incomeAllocations: incomeAllocations || [],
+      wordRules: wordRules || [],
       transactions: transactions || []
     };
 
@@ -468,62 +476,62 @@ class DataBackend {
     return rows?.[0];
   }
 
-  async updateMemberName(userId, displayName) {
-    const clean = displayName.trim();
-    if (!clean) throw new Error('Введіть ім\'я');
+  async updateMember(userId, patch) {
+    const body = {};
+    if (patch.display_name !== undefined) {
+      const clean = String(patch.display_name).trim();
+      if (!clean) throw new Error("Введіть ім'я");
+      body.display_name = clean;
+    }
+    if (patch.income_role !== undefined) {
+      body.income_role = patch.income_role;
+    }
     if (this.mode === 'local') {
       const m = this.localState.members.find((x) => x.user_id === userId);
-      if (m) m.display_name = clean;
+      if (m) Object.assign(m, body);
       this._saveJSON(LOCAL_SANDBOX_KEY, this.localState);
       return m;
     }
     const rows = await this._rest(`household_members?user_id=eq.${encodeURIComponent(userId)}`, {
       method: 'PATCH',
-      body: { display_name: clean }
+      body
     });
     return rows?.[0];
   }
 
-  // --- TRANSACTIONS ---
-  _computeLocalGoalAvailable(goalId, excludeTxId = null) {
-    const alloc = this.localState.goalAllocations
-      .filter((g) => g.goal_id === goalId)
-      .reduce((s, g) => s + Number(g.amount || 0), 0);
-    const spent = this.localState.transactions
-      .filter((t) => t.kind === 'expense' && t.paid_from_goal_id === goalId && t.id !== excludeTxId)
-      .reduce((s, t) => s + Number(t.goal_covered_amount ?? t.amount ?? 0), 0);
-    return Math.max(0, Math.round((alloc - spent) * 100) / 100);
-  }
-
+  // --- TRANSACTIONS & INCOME ALLOCATIONS ---
   async createTransaction(payload) {
+    const amountCents = payload.amount_cents != null
+      ? Math.round(Number(payload.amount_cents))
+      : toCents(payload.amount);
+    const amount = fromCents(amountCents);
+
     if (this.mode === 'local') {
-      const id = ++this.localState.nextId;
-      const amt = Math.round(Number(payload.amount) * 100) / 100;
-      let paidFromGoalId = payload.kind === 'expense' ? (payload.paid_from_goal_id || null) : null;
-      let goalCovered = 0;
-      if (paidFromGoalId) {
-        const avail = this._computeLocalGoalAvailable(paidFromGoalId);
-        goalCovered = Math.min(amt, avail);
-      }
       const tx = {
-        id,
+        id: ++this.localState.nextId,
         kind: payload.kind,
-        amount: amt,
+        amount,
         category_id: payload.category_id || null,
         who_user_id: payload.who_user_id || this.localState.currentUserId,
         entry_date: payload.entry_date,
+        billing_month: payload.billing_month || String(payload.entry_date || '').slice(0, 7) || null,
         note: payload.note || '',
-        paid_from_goal_id: paidFromGoalId,
-        goal_covered_amount: goalCovered,
-        recurring_payment_id: payload.recurring_payment_id || null,
-        debt_id: payload.debt_id || null,
-        billing_month: payload.billing_month || null,
+        envelope_key: payload.kind === 'expense' ? (payload.envelope_key || 'remaining') : null,
+        is_unplanned: Boolean(payload.is_unplanned),
+        unplanned_urgent: Boolean(payload.unplanned_urgent),
+        paid_from_goal_id: null,
+        goal_covered_amount: 0,
+        recurring_payment_id: payload.kind === 'expense' ? (payload.recurring_payment_id || null) : null,
+        debt_id: payload.kind === 'expense' ? (payload.debt_id || null) : null,
+        annual_payment_id: payload.kind === 'expense' ? (payload.annual_payment_id || null) : null,
         created_at: new Date().toISOString()
       };
       this.localState.transactions.unshift(tx);
       if (tx.kind === 'expense' && tx.debt_id) {
         const debt = this.localState.debts.find((d) => d.id === tx.debt_id);
-        if (debt) debt.remaining_amount = Math.max(0, Math.round((debt.remaining_amount - amt) * 100) / 100);
+        if (debt) {
+          debt.remaining_amount = fromCents(Math.max(0, toCents(debt.remaining_amount) - amountCents));
+        }
       }
       this._saveJSON(LOCAL_SANDBOX_KEY, this.localState);
       return tx;
@@ -533,57 +541,93 @@ class DataBackend {
       method: 'POST',
       body: {
         kind: payload.kind,
-        amount: payload.amount,
+        amount,
         category_id: payload.category_id || null,
         who_user_id: payload.who_user_id || null,
         entry_date: payload.entry_date,
+        billing_month: payload.billing_month || String(payload.entry_date || '').slice(0, 7) || null,
         note: payload.note || '',
-        paid_from_goal_id: payload.kind === 'expense' ? (payload.paid_from_goal_id || null) : null,
-        recurring_payment_id: payload.recurring_payment_id || null,
-        debt_id: payload.debt_id || null,
-        billing_month: payload.billing_month || null
+        envelope_key: payload.kind === 'expense' ? (payload.envelope_key || 'remaining') : null,
+        is_unplanned: Boolean(payload.is_unplanned),
+        unplanned_urgent: Boolean(payload.unplanned_urgent),
+        recurring_payment_id: payload.kind === 'expense' ? (payload.recurring_payment_id || null) : null,
+        debt_id: payload.kind === 'expense' ? (payload.debt_id || null) : null,
+        annual_payment_id: payload.kind === 'expense' ? (payload.annual_payment_id || null) : null
       }
     });
     return rows?.[0];
   }
 
+  async createIncomeWithAllocations({ amountCents, whoUserId, entryDate, billingMonth, note = '', allocations = [] }) {
+    const tx = await this.createTransaction({
+      kind: 'income',
+      amount_cents: amountCents,
+      who_user_id: whoUserId,
+      entry_date: entryDate,
+      billing_month: billingMonth || String(entryDate).slice(0, 7),
+      note: note || 'Дохід',
+      envelope_key: null
+    });
+
+    const allocRows = allocations
+      .filter((a) => Math.round(Number(a.amountCents) || 0) > 0)
+      .map((a) => ({
+        transaction_id: tx.id,
+        billing_month: billingMonth || String(entryDate).slice(0, 7),
+        envelope_key: a.envelopeKey,
+        amount_cents: Math.round(Number(a.amountCents))
+      }));
+
+    if (allocRows.length > 0) {
+      if (this.mode === 'local') {
+        for (const r of allocRows) {
+          this.localState.incomeAllocations.push({
+            id: ++this.localState.nextId,
+            ...r,
+            created_at: new Date().toISOString()
+          });
+        }
+        this._saveJSON(LOCAL_SANDBOX_KEY, this.localState);
+      } else {
+        await this._rest('income_allocations', {
+          method: 'POST',
+          body: allocRows
+        });
+      }
+    }
+
+    return tx;
+  }
+
   async updateTransaction(id, payload) {
+    const amountCents = payload.amount_cents != null
+      ? Math.round(Number(payload.amount_cents))
+      : toCents(payload.amount);
+    const amount = fromCents(amountCents);
+
     if (this.mode === 'local') {
       const idx = this.localState.transactions.findIndex((t) => t.id === id);
       if (idx === -1) throw new Error('Запис не знайдено');
       const oldTx = this.localState.transactions[idx];
-
       if (oldTx.kind === 'expense' && oldTx.debt_id) {
         const oldDebt = this.localState.debts.find((d) => d.id === oldTx.debt_id);
-        if (oldDebt) oldDebt.remaining_amount = Math.round((oldDebt.remaining_amount + Number(oldTx.amount)) * 100) / 100;
+        if (oldDebt) oldDebt.remaining_amount = fromCents(toCents(oldDebt.remaining_amount) + toCents(oldTx.amount));
       }
-
-      const amt = Math.round(Number(payload.amount) * 100) / 100;
-      const paidFromGoalId = payload.kind === 'expense' ? (payload.paid_from_goal_id || null) : null;
-      let goalCovered = 0;
-      if (paidFromGoalId) {
-        const avail = this._computeLocalGoalAvailable(paidFromGoalId, id);
-        goalCovered = Math.min(amt, avail);
-      }
-
       const updated = {
         ...oldTx,
-        kind: payload.kind,
-        amount: amt,
-        category_id: payload.category_id || null,
+        amount,
         who_user_id: payload.who_user_id || oldTx.who_user_id,
-        entry_date: payload.entry_date,
+        entry_date: payload.entry_date || oldTx.entry_date,
+        billing_month: payload.billing_month || oldTx.billing_month,
         note: payload.note ?? oldTx.note,
-        paid_from_goal_id: paidFromGoalId,
-        goal_covered_amount: goalCovered,
-        debt_id: payload.kind === 'expense' ? (payload.debt_id !== undefined ? payload.debt_id : oldTx.debt_id) : null,
-        recurring_payment_id: payload.kind === 'expense' ? (payload.recurring_payment_id !== undefined ? payload.recurring_payment_id : oldTx.recurring_payment_id) : null
+        envelope_key: oldTx.kind === 'expense' ? (payload.envelope_key || oldTx.envelope_key) : null,
+        is_unplanned: payload.is_unplanned ?? oldTx.is_unplanned,
+        unplanned_urgent: payload.unplanned_urgent ?? oldTx.unplanned_urgent
       };
-
       this.localState.transactions[idx] = updated;
       if (updated.kind === 'expense' && updated.debt_id) {
         const newDebt = this.localState.debts.find((d) => d.id === updated.debt_id);
-        if (newDebt) newDebt.remaining_amount = Math.max(0, Math.round((newDebt.remaining_amount - amt) * 100) / 100);
+        if (newDebt) newDebt.remaining_amount = fromCents(Math.max(0, toCents(newDebt.remaining_amount) - amountCents));
       }
       this._saveJSON(LOCAL_SANDBOX_KEY, this.localState);
       return updated;
@@ -592,13 +636,14 @@ class DataBackend {
     const rows = await this._rest(`transactions?id=eq.${id}`, {
       method: 'PATCH',
       body: {
-        kind: payload.kind,
-        amount: payload.amount,
-        category_id: payload.category_id || null,
+        amount,
         who_user_id: payload.who_user_id || null,
         entry_date: payload.entry_date,
-        note: payload.note || '',
-        paid_from_goal_id: payload.kind === 'expense' ? (payload.paid_from_goal_id || null) : null
+        billing_month: payload.billing_month || null,
+        note: payload.note ?? '',
+        envelope_key: payload.envelope_key || null,
+        is_unplanned: Boolean(payload.is_unplanned),
+        unplanned_urgent: Boolean(payload.unplanned_urgent)
       }
     });
     return rows?.[0];
@@ -611,9 +656,11 @@ class DataBackend {
         const oldTx = this.localState.transactions[idx];
         if (oldTx.kind === 'expense' && oldTx.debt_id) {
           const debt = this.localState.debts.find((d) => d.id === oldTx.debt_id);
-          if (debt) debt.remaining_amount = Math.round((debt.remaining_amount + Number(oldTx.amount)) * 100) / 100;
+          if (debt) debt.remaining_amount = fromCents(toCents(debt.remaining_amount) + toCents(oldTx.amount));
         }
         this.localState.transactions.splice(idx, 1);
+        this.localState.incomeAllocations = (this.localState.incomeAllocations || [])
+          .filter((a) => a.transaction_id !== id);
         this._saveJSON(LOCAL_SANDBOX_KEY, this.localState);
       }
       return;
@@ -621,7 +668,7 @@ class DataBackend {
     await this._rest(`transactions?id=eq.${id}`, { method: 'DELETE' });
   }
 
-  // --- RECURRING PAYMENTS ---
+  // --- RECURRING FIXED PAYMENTS ---
   async saveRecurringPayment(payload, id = null) {
     if (this.mode === 'local') {
       if (id) {
@@ -685,90 +732,17 @@ class DataBackend {
     await this._rest(`debts?id=eq.${id}`, { method: 'DELETE' });
   }
 
-  // --- GOALS & ALLOCATIONS ---
-  async saveGoal(payload, id = null) {
+  // --- ANNUAL PAYMENTS ---
+  async saveAnnualPayment(payload, id = null) {
     if (this.mode === 'local') {
+      if (!this.localState.annualPayments) this.localState.annualPayments = [];
       if (id) {
-        const g = this.localState.goals.find((x) => x.id === id);
-        if (g) Object.assign(g, payload);
+        const ap = this.localState.annualPayments.find((x) => x.id === id);
+        if (ap) Object.assign(ap, payload);
       } else {
-        this.localState.goals.push({
-          id: ++this.localState.nextId,
-          is_archived: false,
-          ...payload
-        });
-      }
-      this._saveJSON(LOCAL_SANDBOX_KEY, this.localState);
-      return;
-    }
-    if (id) {
-      await this._rest(`goals?id=eq.${id}`, { method: 'PATCH', body: payload });
-    } else {
-      await this._rest('goals', { method: 'POST', body: payload });
-    }
-  }
-
-  async deleteGoal(id) {
-    if (this.mode === 'local') {
-      this.localState.goals = this.localState.goals.filter((x) => x.id !== id);
-      this.localState.goalAllocations = this.localState.goalAllocations.filter((x) => x.goal_id !== id);
-      this._saveJSON(LOCAL_SANDBOX_KEY, this.localState);
-      return;
-    }
-    await this._rest(`goals?id=eq.${id}`, { method: 'DELETE' });
-  }
-
-  async createGoalAllocation(payload) {
-    if (this.mode === 'local') {
-      this.localState.goalAllocations.unshift({
-        id: ++this.localState.nextId,
-        goal_id: payload.goal_id,
-        amount: Number(payload.amount),
-        who_user_id: payload.who_user_id || this.localState.currentUserId,
-        entry_date: payload.entry_date,
-        note: payload.note || '',
-        created_at: new Date().toISOString()
-      });
-      this._saveJSON(LOCAL_SANDBOX_KEY, this.localState);
-      return;
-    }
-    await this._rest('goal_allocations', { method: 'POST', body: payload });
-  }
-
-  async updateGoalAllocation(id, payload) {
-    if (this.mode === 'local') {
-      const ga = this.localState.goalAllocations.find((x) => x.id === id);
-      if (ga) Object.assign(ga, payload);
-      this._saveJSON(LOCAL_SANDBOX_KEY, this.localState);
-      return;
-    }
-    await this._rest(`goal_allocations?id=eq.${id}`, { method: 'PATCH', body: payload });
-  }
-
-  async deleteGoalAllocation(id) {
-    if (this.mode === 'local') {
-      this.localState.goalAllocations = this.localState.goalAllocations.filter((x) => x.id !== id);
-      this._saveJSON(LOCAL_SANDBOX_KEY, this.localState);
-      return;
-    }
-    await this._rest(`goal_allocations?id=eq.${id}`, { method: 'DELETE' });
-  }
-
-  // --- CATEGORIES (MAX 10 EXPENSE) ---
-  async saveCategory(payload, id = null) {
-    if (this.mode === 'local') {
-      if (!id && payload.kind === 'expense') {
-        const count = this.localState.categories.filter((c) => c.kind === 'expense' && c.is_active !== false).length;
-        if (count >= 10) throw new Error('Максимум 10 активних категорій витрат');
-      }
-      if (id) {
-        const c = this.localState.categories.find((x) => x.id === id);
-        if (c) Object.assign(c, payload);
-      } else {
-        this.localState.categories.push({
+        this.localState.annualPayments.push({
           id: ++this.localState.nextId,
           is_active: true,
-          sort_order: 10,
           ...payload
         });
       }
@@ -776,19 +750,129 @@ class DataBackend {
       return;
     }
     if (id) {
-      await this._rest(`categories?id=eq.${id}`, { method: 'PATCH', body: payload });
+      await this._rest(`annual_payments?id=eq.${id}`, { method: 'PATCH', body: payload });
     } else {
-      await this._rest('categories', { method: 'POST', body: payload });
+      await this._rest('annual_payments', { method: 'POST', body: payload });
     }
   }
 
-  async deleteCategory(id) {
+  async deleteAnnualPayment(id) {
     if (this.mode === 'local') {
-      this.localState.categories = this.localState.categories.filter((x) => x.id !== id);
+      this.localState.annualPayments = (this.localState.annualPayments || []).filter((x) => x.id !== id);
       this._saveJSON(LOCAL_SANDBOX_KEY, this.localState);
       return;
     }
-    await this._rest(`categories?id=eq.${id}`, { method: 'DELETE' });
+    await this._rest(`annual_payments?id=eq.${id}`, { method: 'DELETE' });
+  }
+
+  // --- LEARNED VOICE WORD RULES ---
+  async upsertWordRule(keyword, envelopeKey) {
+    const cleanKw = String(keyword || '').trim().toLowerCase();
+    if (!cleanKw || !envelopeKey) return;
+
+    if (this.mode === 'local') {
+      if (!this.localState.wordRules) this.localState.wordRules = [];
+      const existing = this.localState.wordRules.find((r) => r.keyword === cleanKw);
+      if (existing) {
+        existing.envelope_key = envelopeKey;
+        existing.updated_at = new Date().toISOString();
+      } else {
+        this.localState.wordRules.push({
+          id: ++this.localState.nextId,
+          keyword: cleanKw,
+          envelope_key: envelopeKey,
+          updated_at: new Date().toISOString()
+        });
+      }
+      this._saveJSON(LOCAL_SANDBOX_KEY, this.localState);
+      return;
+    }
+
+    await this._rest('word_envelope_rules?on_conflict=keyword', {
+      method: 'POST',
+      prefer: 'resolution=merge-duplicates,return=representation',
+      body: {
+        keyword: cleanKw,
+        envelope_key: envelopeKey,
+        updated_at: new Date().toISOString()
+      }
+    });
+  }
+
+  async deleteWordRule(id) {
+    if (this.mode === 'local') {
+      this.localState.wordRules = (this.localState.wordRules || []).filter((x) => x.id !== id);
+      this._saveJSON(LOCAL_SANDBOX_KEY, this.localState);
+      return;
+    }
+    await this._rest(`word_envelope_rules?id=eq.${id}`, { method: 'DELETE' });
+  }
+
+  // --- SEED DEFAULTS (for initial setup on empty DB) ---
+  async seedDefaultsIfEmpty(currentData) {
+    if (this.mode === 'local') {
+      const { debts, recurringPayments } = buildDefaultFixedAndDebts(this.localState.nextId);
+      this.localState.nextId += 50;
+      if (!currentData.recurringPayments?.length) {
+        this.localState.debts = debts;
+        this.localState.recurringPayments = recurringPayments;
+      }
+      if (!currentData.annualPayments?.length) {
+        this.localState.annualPayments = DEFAULT_ANNUAL_PAYMENTS.map((ap, i) => ({
+          id: this.localState.nextId + i,
+          ...ap
+        }));
+        this.localState.nextId += 20;
+      }
+      this._saveJSON(LOCAL_SANDBOX_KEY, this.localState);
+      return;
+    }
+
+    if (!currentData.annualPayments?.length) {
+      await this._rest('annual_payments', {
+        method: 'POST',
+        body: DEFAULT_ANNUAL_PAYMENTS.map((ap) => ({
+          name: ap.name,
+          amount_cents: ap.amount_cents,
+          due_months: ap.due_months,
+          is_active: true
+        }))
+      });
+    }
+
+    if (!currentData.recurringPayments?.length) {
+      for (const fp of DEFAULT_FIXED_PAYMENTS) {
+        let debtId = null;
+        if (fp.linkedDebt) {
+          const rows = await this._rest('debts', {
+            method: 'POST',
+            body: {
+              name: fp.name,
+              remaining_amount: fromCents(fp.amountCents * 12),
+              monthly_payment: fromCents(fp.amountCents),
+              interest_rate: 0,
+              due_day: fp.due_day,
+              is_active: true
+            }
+          });
+          debtId = rows?.[0]?.id || null;
+        }
+        await this._rest('recurring_payments', {
+          method: 'POST',
+          body: {
+            name: fp.name,
+            amount: fromCents(fp.amountCents),
+            due_day: fp.due_day,
+            rollover_unused: Boolean(fp.rollover_unused),
+            interval_months: fp.interval_months || 1,
+            start_month: fp.start_month || '2027-01',
+            duration_months: fp.duration_months ?? null,
+            debt_id: debtId,
+            is_active: true
+          }
+        });
+      }
+    }
   }
 }
 

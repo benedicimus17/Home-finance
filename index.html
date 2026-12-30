@@ -4,9 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Сімейні фінанси (€)</title>
-  <meta name="theme-color" content="#0f766e" />
+  <meta name="theme-color" content="#1A1816" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="Наш Бюджет" />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
@@ -17,16 +17,17 @@
   <!-- ЕКРАН ВХОДУ (2 приватні входи, спільні дані) -->
   <section id="auth-screen" class="auth-screen hidden">
     <div class="auth-card">
-      <div class="auth-logo">€</div>
-      <h1 style="margin:0 0 6px;font-size:22px;">Сімейні фінанси</h1>
-      <p style="margin:0 0 14px;font-size:13px;color:var(--muted);">
-        Приватний застосунок для двох · iPhone та MacBook · Без підключення банків.
-      </p>
+      <div class="auth-brand">
+        <div class="auth-logo">€</div>
+        <div>
+          <h1 class="auth-title">Сімейні фінанси</h1>
+          <p class="auth-sub">Приватний бюджет для двох · iPhone та MacBook</p>
+        </div>
+      </div>
 
-      <div style="font-size:12px;font-weight:600;color:var(--muted);">Швидкий вибір входу:</div>
       <div class="quick-login-grid">
-        <button type="button" class="btn btn-sm" data-action="fill-login" data-slot="1">👤 Вхід 1</button>
-        <button type="button" class="btn btn-sm" data-action="fill-login" data-slot="2">👤 Вхід 2</button>
+        <button type="button" class="btn btn-sand btn-sm" data-action="fill-login" data-slot="1">Вхід 1 (Влад)</button>
+        <button type="button" class="btn btn-sand btn-sm" data-action="fill-login" data-slot="2">Вхід 2 (Партнерка)</button>
       </div>
 
       <form id="login-form">
@@ -38,95 +39,88 @@
           <label for="login-password">Пароль</label>
           <input id="login-password" class="input" type="password" required autocomplete="current-password" placeholder="••••••••" />
         </div>
-        <div id="login-error" class="hidden" style="color:var(--red);font-size:13px;margin-bottom:10px;"></div>
+        <div id="login-error" class="form-error hidden"></div>
         <button type="submit" id="login-submit-btn" class="btn btn-primary btn-block">Увійти в спільний бюджет</button>
       </form>
 
-      <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:8px;">
-        <a href="./voice-test.html" class="btn btn-sm btn-block" style="text-decoration:none;">
-          🎤 Крок 0: Тест голосу на iPhone
-        </a>
-        <button type="button" class="btn btn-sm btn-block" data-action="enter-test-sandbox">
-          🧪 Локальний режим / Перевірити ТЕСТ із ТЗ
+      <div class="auth-footer-actions">
+        <button type="button" class="btn btn-ghost btn-sm btn-block" data-action="enter-local-mode">
+          Відкрити локальний режим (на цьому пристрої)
         </button>
+        <a href="./voice-test.html" class="btn btn-ghost btn-sm btn-block" style="text-decoration:none;">
+          Перевірка голосу (УКР / ESP)
+        </a>
       </div>
     </div>
   </section>
 
   <!-- ОСНОВНИЙ ЗАСТОСУНОК -->
   <div id="app-shell" class="app-layout hidden">
-    <!-- Бічна панель для MacBook -->
-    <aside class="desktop-sidebar">
+    <!-- Бічна панель для MacBook (>= 860px) -->
+    <aside class="desktop-sidebar" aria-label="Навігація MacBook">
       <div class="side-brand">
-        <div class="auth-logo" style="margin:0;width:38px;height:38px;font-size:19px;border-radius:11px;">€</div>
+        <div class="auth-logo auth-logo-sm">€</div>
         <div>
-          <div style="font-weight:800;font-size:16px;">Наш Бюджет</div>
-          <div id="desktop-mode-label" style="font-size:12px;color:var(--muted);">Спільні дані</div>
+          <div class="side-brand-title">Наш Бюджет</div>
+          <div id="desktop-mode-label" class="side-brand-sub">Спільні дані</div>
         </div>
       </div>
 
-      <button type="button" class="btn btn-primary btn-block" data-action="open-entry">
-        + Запис (5 сек)
+      <button type="button" class="btn btn-primary btn-block side-cta" data-action="open-voice">
+        <span class="ico-slot" data-ico="mic"></span>
+        <span>Голосовий запис</span>
       </button>
 
-      <nav class="side-nav" aria-label="Навігація MacBook">
-        <button type="button" class="side-link active" data-tab="home">🏠 Головна</button>
-        <button type="button" class="side-link" data-tab="history">📑 Історія записів</button>
-        <button type="button" class="side-link" data-tab="obligations">📅 Платежі й Борги</button>
-        <button type="button" class="side-link" data-tab="goals">🎯 Цілі</button>
-        <button type="button" class="side-link" data-tab="settings">⚙️ Налаштування</button>
+      <div class="side-quick-pair">
+        <button type="button" class="btn btn-sand btn-sm" data-action="open-income">+ Дохід</button>
+        <button type="button" class="btn btn-espresso btn-sm" data-action="open-expense">− Витрата</button>
+      </div>
+
+      <nav class="side-nav">
+        <button type="button" class="side-link active" data-tab="home">
+          <span class="ico-slot" data-ico="home"></span><span>Головна</span>
+        </button>
+        <button type="button" class="side-link" data-tab="history">
+          <span class="ico-slot" data-ico="history"></span><span>Історія</span>
+        </button>
+        <button type="button" class="side-link" data-tab="obligations">
+          <span class="ico-slot" data-ico="calendar"></span><span>Платежі й борги</span>
+        </button>
+        <button type="button" class="side-link" data-tab="settings">
+          <span class="ico-slot" data-ico="settings"></span><span>Налаштування</span>
+        </button>
       </nav>
 
-      <div style="display:flex;flex-direction:column;gap:8px;padding-top:12px;border-top:1px solid var(--border);">
-        <button type="button" class="btn btn-sm btn-block" data-action="export-csv">⬇️ Експорт у CSV</button>
-        <button type="button" class="btn btn-sm btn-block" data-action="sync-now">🔄 Оновити дані</button>
+      <div class="side-footer">
+        <button type="button" class="btn btn-dark-outline btn-sm btn-block" data-action="export-csv">Експорт CSV</button>
+        <button type="button" class="btn btn-dark-outline btn-sm btn-block" data-action="sync-now">Оновити дані</button>
       </div>
     </aside>
 
-    <!-- Центральна колонка -->
+    <!-- Основна колонка -->
     <div class="main-column">
-      <header class="topbar">
-        <div class="month-nav">
-          <button type="button" class="circle-btn" data-action="prev-month" aria-label="Попередній місяць">‹</button>
-          <span id="month-label" class="month-title">—</span>
-          <button type="button" class="circle-btn" data-action="next-month" aria-label="Наступний місяць">›</button>
-        </div>
-
-        <div class="topbar-actions">
-          <span id="current-user-pill" class="user-pill">—</span>
-          <button type="button" class="mini-btn" data-action="export-csv" title="Експорт у CSV">CSV</button>
-          <button type="button" class="mini-btn" data-tab="settings" title="Налаштування">⚙️</button>
-        </div>
-      </header>
-
-      <main id="main-view" class="content-area"></main>
+      <!-- Динамічний контент (Головна, Історія, Платежі й борги, Налаштування) -->
+      <main id="main-view" class="main-view"></main>
     </div>
 
-    <!-- Нижня панель для iPhone -->
-    <nav class="bottom-bar" aria-label="Навігація iPhone">
-      <button type="button" class="tab-btn active" data-tab="home">
-        <span class="tab-ico">🏠</span>
-        <span>Головна</span>
+    <!-- Фіксована нижня панель керування великим пальцем (iPhone) -->
+    <div id="mobile-dock" class="mobile-dock" aria-label="Швидкі дії">
+      <button type="button" class="dock-side-btn dock-income tactile" data-action="open-income">
+        <span aria-hidden="true">+</span><span>Дохід</span>
       </button>
-      <button type="button" class="tab-btn" data-tab="history">
-        <span class="tab-ico">📑</span>
-        <span>Історія</span>
+
+      <button type="button" class="dock-mic-btn tactile" id="dock-mic-btn" data-action="open-voice" aria-label="Записати витрату голосом">
+        <span class="mic-ring" id="dock-mic-ring"></span>
+        <span class="ico-slot ico-mic-lg" data-ico="mic"></span>
       </button>
-      <div>
-        <button type="button" class="fab-add" data-action="open-entry" aria-label="Новий запис">+</button>
-      </div>
-      <button type="button" class="tab-btn" data-tab="obligations">
-        <span class="tab-ico">📅</span>
-        <span>Платежі</span>
+
+      <button type="button" class="dock-side-btn dock-expense tactile" data-action="open-expense">
+        <span aria-hidden="true">−</span><span>Витрата</span>
       </button>
-      <button type="button" class="tab-btn" data-tab="goals">
-        <span class="tab-ico">🎯</span>
-        <span>Цілі</span>
-      </button>
-    </nav>
+    </div>
   </div>
 
-  <!-- МОДАЛЬНІ ВІКНА -->
+  <!-- МОДАЛЬНІ ШТОРКИ -->
   <div id="modal-root" class="modal-overlay hidden" role="dialog" aria-modal="true"></div>
 
   <!-- СПОВІЩЕННЯ -->

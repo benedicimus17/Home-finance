@@ -1,4 +1,4 @@
-const CACHE_NAME = 'home-finance-v2';
+const CACHE_NAME = 'home-finance-v5';
 const ASSETS = [
   './',
   './index.html',
@@ -41,6 +41,11 @@ self.addEventListener('fetch', (event) => {
         caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
         return res;
       })
-      .catch(() => caches.match(event.request))
+      .catch(() => {
+        if (event.request.mode === 'navigate') {
+          return caches.match(event.request).then((r) => r || caches.match('./index.html'));
+        }
+        return caches.match(event.request);
+      })
   );
 });

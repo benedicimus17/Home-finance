@@ -4,8 +4,8 @@
   "description": "Приватний сімейний бюджет для двох у євро (€) для iPhone та MacBook.",
   "start_url": "./index.html",
   "display": "standalone",
-  "background_color": "#f4f6f5",
-  "theme_color": "#0f766e",
+  "background_color": "#1A1816",
+  "theme_color": "#1A1816",
   "lang": "uk",
   "icons": [
     {
@@ -13,6 +13,44 @@
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Голосовий запис",
+      "short_name": "Голос",
+      "url": "./index.html?action=voice",
+      "icons": [
+        {
+          "src": "./icon.svg",
+          "sizes": "any",
+          "type": "image/svg+xml"
+        }
+      ]
+    },
+    {
+      "name": "Витрата",
+      "short_name": "Витрата",
+      "url": "./index.html?action=expense",
+      "icons": [
+        {
+          "src": "./icon.svg",
+          "sizes": "any",
+          "type": "image/svg+xml"
+        }
+      ]
+    },
+    {
+      "name": "Прийшли гроші",
+      "short_name": "Дохід",
+      "url": "./index.html?action=income",
+      "icons": [
+        {
+          "src": "./icon.svg",
+          "sizes": "any",
+          "type": "image/svg+xml"
+        }
+      ]
     }
   ]
 }

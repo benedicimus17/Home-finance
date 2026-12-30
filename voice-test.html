@@ -3,277 +3,146 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>Тест голосу на iPhone — Сімейні фінанси</title>
+  <title>Тест голосу (УКР / ESP) — Сімейні фінанси</title>
+  <link rel="stylesheet" href="./styles.css" />
   <style>
-    :root {
-      --bg: #f5f7f6;
-      --card: #ffffff;
-      --border: #dfe5e2;
-      --text: #111827;
-      --muted: #6b7280;
-      --primary: #0f766e;
-      --primary-fg: #ffffff;
-      --warn-bg: #fffbeb;
-      --warn-border: #f59e0b;
-      --ok-bg: #ecfdf5;
-      --ok-border: #10b981;
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      padding: 16px;
-      padding-bottom: calc(24px + env(safe-area-inset-bottom));
-      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
-      background: var(--bg);
-      color: var(--text);
-      line-height: 1.45;
-    }
-    .wrap { max-width: 460px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
-    .card {
-      background: var(--card);
-      border: 1px solid var(--border);
-      border-radius: 18px;
-      padding: 16px;
-    }
-    h1 { font-size: 20px; margin: 0 0 6px; }
-    h2 { font-size: 16px; margin: 0 0 8px; }
-    p { margin: 0; font-size: 14px; color: var(--muted); }
-    .badge {
-      display: inline-block;
-      font-size: 12px;
-      font-weight: 600;
-      padding: 4px 10px;
-      border-radius: 999px;
-      background: #e6f4f1;
-      color: var(--primary);
-      margin-bottom: 8px;
-    }
-    .input-box {
-      width: 100%;
-      font-size: 17px; /* >=16px щоб iOS Safari не робив авто-зум */
-      padding: 13px 14px;
-      border-radius: 12px;
-      border: 2px solid var(--primary);
-      outline: none;
-      margin-top: 10px;
-      font-family: inherit;
-    }
-    .btn {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 8px;
-      width: 100%;
-      min-height: 46px;
-      font-size: 16px;
-      font-weight: 600;
-      border-radius: 12px;
-      border: 1px solid var(--border);
-      background: var(--card);
-      color: var(--text);
-      cursor: pointer;
-      margin-top: 10px;
-      text-decoration: none;
-    }
-    .btn-primary {
-      background: var(--primary);
-      color: var(--primary-fg);
-      border-color: var(--primary);
-    }
-    .status-box {
-      margin-top: 10px;
-      padding: 10px 12px;
-      border-radius: 12px;
-      font-size: 13px;
-      background: var(--warn-bg);
-      border: 1px solid var(--warn-border);
-    }
-    .status-ok {
-      background: var(--ok-bg);
-      border-color: var(--ok-border);
-    }
-    .preview-grid {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 8px;
-      margin-top: 10px;
-      font-size: 14px;
-    }
-    .preview-cell {
-      padding: 10px;
-      border-radius: 10px;
-      background: var(--bg);
-    }
-    .preview-label { font-size: 12px; color: var(--muted); }
-    .preview-val { font-weight: 700; margin-top: 2px; }
+    body { background: var(--oat-bg); color: var(--oat-ink); padding: 16px; }
+    .vt-wrap { max-width: 500px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
   </style>
 </head>
 <body>
-  <div class="wrap">
-    <div class="card">
-      <span class="badge">Крок 0 · До дизайну</span>
-      <h1>Перевірка голосу на iPhone</h1>
-      <p>Протестуйте обидва способи нижче на реальному iPhone (наприклад, скажіть: <b>«50 продукти»</b> або <b>«квиток 150 з подорожі»</b>) і оберіть стабільніший.</p>
-      <div id="env-info" class="status-box">Перевірка середовища iOS...</div>
-    </div>
-
-    <!-- ВАРІАНТ А: Системне диктування клавіатури iPhone -->
-    <div class="card">
-      <h2>Варіант А: Диктування клавіатури iPhone (Рекомендовано)</h2>
-      <p>Торкніться поля нижче → натисніть іконку мікрофона 🎤 внизу справа на клавіатурі iPhone → продиктуйте фразу.</p>
-      <input
-        id="dictation-input"
-        class="input-box"
-        type="text"
-        placeholder="Напр.: 50 продукти або вчора 35 кафе"
-        autocomplete="off"
-      />
-      <button class="btn btn-primary" id="choose-keyboard">
-        ✓ Обрати диктування клавіатури (100% стабільно)
-      </button>
-    </div>
-
-    <!-- ВАРІАНТ Б: Web Speech API -->
-    <div class="card">
-      <h2>Варіант Б: Браузерний Web Speech API</h2>
-      <p>Прямий доступ сайту до мікрофона (на iOS працює лише по HTTPS і може обриватися в режимі іконки Home Screen).</p>
-      <button class="btn" id="start-webspeech">🎙️ Спробувати Web Speech (uk-UA)</button>
-      <div id="webspeech-log" style="margin-top:8px;font-size:13px;color:var(--muted);">Статус: очікування</div>
-      <button class="btn" id="choose-webspeech">
-        Обрати Web Speech API як основний
-      </button>
-    </div>
-
-    <!-- Екран підтвердження (результат розбору) -->
-    <div class="card">
-      <h2>Попередній перегляд підтвердження</h2>
-      <p id="parsed-raw">Введіть або продиктуйте фразу вище...</p>
-      <div class="preview-grid">
-        <div class="preview-cell">
-          <div class="preview-label">Сума</div>
-          <div class="preview-val" id="p-amount">—</div>
-        </div>
-        <div class="preview-cell">
-          <div class="preview-label">Тип</div>
-          <div class="preview-val" id="p-mode">—</div>
-        </div>
-        <div class="preview-cell">
-          <div class="preview-label">Категорія / Ціль</div>
-          <div class="preview-val" id="p-cat">—</div>
-        </div>
-        <div class="preview-cell">
-          <div class="preview-label">Дата</div>
-          <div class="preview-val" id="p-date">—</div>
-        </div>
+  <div class="vt-wrap">
+    <div class="info-card">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+        <h1 style="margin:0;font-size:19px;">Перевірка голосу на iPhone</h1>
+        <a href="./index.html" class="btn btn-sand btn-sm" style="text-decoration:none;">Назад</a>
       </div>
-      <a href="./index.html" class="btn btn-primary" style="margin-top:14px;">Перейти до застосунку →</a>
+      <p style="margin:0;font-size:13.5px;color:var(--oat-muted);">
+        Перевірте диктування клавіатури iOS або браузерний мікрофон українською чи іспанською (напр.: «кава 3 євро 50 і навушники 25 євро», «gasolina 40 euros»).
+      </p>
+      <div id="env-info" class="info-card warn" style="margin-top:10px;padding:10px 12px;font-size:13px;">Перевірка браузера...</div>
+    </div>
+
+    <div class="info-card">
+      <div class="segmented">
+        <button type="button" class="seg-btn active" id="vt-uk">Українська</button>
+        <button type="button" class="seg-btn" id="vt-es">Español</button>
+      </div>
+      <div class="field">
+        <label for="vt-input">Поле для диктування клавіатури iPhone або введення фрази</label>
+        <input id="vt-input" class="input" type="text" autocomplete="off" placeholder="Напр.: кава 3 євро 50 і навушники 25 євро" />
+      </div>
+      <div class="two-col">
+        <button type="button" class="btn btn-primary btn-sm" id="vt-mic">Спробувати мікрофон</button>
+        <button type="button" class="btn btn-sand btn-sm" id="vt-sample">Вставити приклад</button>
+      </div>
+      <div id="vt-log" class="sub-stat" style="margin-top:8px;">Статус: очікування</div>
+    </div>
+
+    <div class="info-card">
+      <div class="sheet-title" style="margin-bottom:8px;">Результат розбору (нічого не зберігається)</div>
+      <div id="vt-output" class="list-stack">
+        <div class="sub-stat">Введіть або продиктуйте фразу вище.</div>
+      </div>
     </div>
   </div>
 
   <script type="module">
-    import { parseVoiceInput } from './parser.js';
+    import { parseVoiceExpenses } from './parser.js';
+    import { ENVELOPE_META, formatEuroCents } from './accounting.js';
 
-    const sampleContext = {
-      today: new Date().toISOString().slice(0, 10),
-      categories: [
-        { id: 1, name: '🛒 Продукти', kind: 'expense', is_active: true, keywords: ['продукти', 'їжа', 'лідл', 'меркадона'] },
-        { id: 2, name: '🏠 Житло й комуналка', kind: 'expense', is_active: true, keywords: ['житло', 'оренда', 'комуналка', 'світло'] },
-        { id: 3, name: '☕ Кафе', kind: 'expense', is_active: true, keywords: ['кафе', 'кава', 'ресторан', 'обід'] },
-        { id: 4, name: '🚗 Транспорт', kind: 'expense', is_active: true, keywords: ['транспорт', 'бензин', 'таксі', 'метро'] },
-        { id: 8, name: '✈️ Подорожі', kind: 'expense', is_active: true, keywords: ['подорож', 'квиток', 'готель'] },
-        { id: 11, name: '💼 Зарплата', kind: 'income', is_active: true, keywords: ['зарплата', 'аванс'] }
-      ],
-      goals: [
-        { id: 101, name: 'Подорож', is_archived: false },
-        { id: 102, name: 'Подушка', is_archived: false }
-      ],
-      members: [{ user_id: '1', display_name: 'Вхід 1' }]
-    };
-
-    const envInfo = document.getElementById('env-info');
+    let lang = 'uk';
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
       (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
     const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
-    const isSecure = window.isSecureContext;
 
-    if (!SpeechRecognition) {
-      envInfo.textContent = 'Web Speech API у цьому браузері недоступний. Рекомендовано: Диктування клавіатури iPhone (Варіант А).';
-    } else if (!isSecure) {
-      envInfo.textContent = 'Відкрито без HTTPS (наприклад, по локальному Wi-Fi IP): Web Speech API блокується iOS, а Диктування клавіатури (Варіант А) працює повністю.';
+    const envInfo = document.getElementById('env-info');
+    if (!SpeechRecognition || !window.isSecureContext) {
+      envInfo.textContent = 'Браузерний мікрофон недоступний — використовуйте диктування на клавіатурі iPhone (100% стабільно).';
     } else if (isIOS && isStandalone) {
-      envInfo.textContent = 'Виявлено iPhone Home Screen PWA: Web Speech API на iOS у цьому режимі часто обривається — рекомендуємо Диктування клавіатури (Варіант А).';
+      envInfo.textContent = 'Режим iPhone Home Screen: якщо мікрофон обривається, натисніть на поле і 🎤 на клавіатурі iOS.';
     } else {
-      envInfo.className = 'status-box status-ok';
-      envInfo.textContent = `Браузер підтримує обидва режими (${isIOS ? 'iPhone Safari' : 'Desktop'}). Протестуйте та оберіть зручніший.`;
+      envInfo.className = 'info-card';
+      envInfo.style.background = 'var(--ok-bg)';
+      envInfo.style.color = 'var(--ok-text)';
+      envInfo.textContent = 'Обидва режими підтримуються. Можете перевірити українську та іспанську.';
     }
 
-    function updatePreview(text) {
-      document.getElementById('parsed-raw').textContent = text ? `Фраза: «${text}»` : 'Введіть або продиктуйте фразу...';
-      if (!text.trim()) return;
-      const res = parseVoiceInput(text, sampleContext);
-      document.getElementById('p-amount').textContent = res.amount != null ? `${res.amount} €` : 'Не знайдено';
-      const modeMap = { expense: 'Витрата', income: 'Дохід', goal: 'Відкладено на ціль' };
-      document.getElementById('p-mode').textContent = modeMap[res.mode] || res.mode;
+    const input = document.getElementById('vt-input');
+    const output = document.getElementById('vt-output');
+    const log = document.getElementById('vt-log');
 
-      if (res.mode === 'goal') {
-        const g = sampleContext.goals.find((x) => x.id === res.goalId);
-        document.getElementById('p-cat').textContent = g ? `🎯 ${g.name}` : 'Ціль';
-      } else {
-        const c = sampleContext.categories.find((x) => x.id === res.categoryId);
-        const fromGoal = res.paidFromGoalId
-          ? ` (із цілі: ${sampleContext.goals.find((x) => x.id === res.paidFromGoalId)?.name})`
-          : '';
-        document.getElementById('p-cat').textContent = (c ? c.name : 'Інше') + fromGoal;
+    function render() {
+      const text = input.value.trim();
+      if (!text) {
+        output.innerHTML = '<div class="sub-stat">Введіть або продиктуйте фразу вище.</div>';
+        return;
       }
-      document.getElementById('p-date').textContent = res.entryDate;
+      const items = parseVoiceExpenses(text, { lang });
+      output.innerHTML = items.map((it) => `
+        <div class="item-row">
+          <div class="item-main">
+            <div class="item-title">${it.title}</div>
+            <div class="item-meta">Конверт: ${ENVELOPE_META[it.envelopeKey]?.shortLabel || it.envelopeKey}${it.isUnplanned ? ' · Незаплановане' : ''}</div>
+          </div>
+          <div class="item-amt tabular">${it.amountCents != null ? formatEuroCents(it.amountCents) : '—'}</div>
+        </div>
+      `).join('');
     }
 
-    const input = document.getElementById('dictation-input');
-    input.addEventListener('input', (e) => updatePreview(e.target.value));
+    input.addEventListener('input', render);
 
-    document.getElementById('choose-keyboard').addEventListener('click', () => {
-      localStorage.setItem('hf_voice_mode_pref', 'keyboard');
-      window.location.href = './index.html';
+    document.getElementById('vt-uk').addEventListener('click', () => {
+      lang = 'uk';
+      document.getElementById('vt-uk').classList.add('active');
+      document.getElementById('vt-es').classList.remove('active');
+      input.placeholder = 'Напр.: кава 3 євро 50 і навушники 25 євро';
+      render();
     });
 
-    document.getElementById('choose-webspeech').addEventListener('click', () => {
-      localStorage.setItem('hf_voice_mode_pref', 'webspeech');
-      window.location.href = './index.html';
+    document.getElementById('vt-es').addEventListener('click', () => {
+      lang = 'es';
+      document.getElementById('vt-es').classList.add('active');
+      document.getElementById('vt-uk').classList.remove('active');
+      input.placeholder = 'Ej.: café 3 euros 50 y gasolina 40 euros';
+      render();
     });
 
-    const wsBtn = document.getElementById('start-webspeech');
-    const wsLog = document.getElementById('webspeech-log');
-    let rec = null;
+    document.getElementById('vt-sample').addEventListener('click', () => {
+      input.value = lang === 'uk'
+        ? 'кава 3 євро 50 і навушники 25 євро'
+        : 'café 3 euros 50 y gasolina 40 euros';
+      render();
+    });
 
-    wsBtn.addEventListener('click', () => {
+    document.getElementById('vt-mic').addEventListener('click', () => {
       if (!SpeechRecognition) {
-        wsLog.textContent = 'Помилка: браузер не підтримує SpeechRecognition. Використайте Варіант А.';
+        log.textContent = 'Недоступно — натисніть на поле і 🎤 на клавіатурі.';
+        input.focus();
         return;
       }
       try {
-        rec = new SpeechRecognition();
-        rec.lang = 'uk-UA';
+        const rec = new SpeechRecognition();
+        rec.lang = lang === 'es' ? 'es-ES' : 'uk-UA';
         rec.interimResults = true;
         rec.continuous = false;
-        wsLog.textContent = '🔴 Слухаю... Говоріть українською';
+        log.textContent = `Слухаю (${rec.lang})...`;
         rec.onresult = (ev) => {
-          const transcript = Array.from(ev.results).map((r) => r[0].transcript).join(' ');
-          input.value = transcript;
-          updatePreview(transcript);
-          wsLog.textContent = `Розпізнано: «${transcript}»`;
+          input.value = Array.from(ev.results).map((r) => r[0].transcript).join(' ');
+          render();
         };
         rec.onerror = (ev) => {
-          wsLog.textContent = `Нестабільно / помилка (${ev.error}). Використайте диктування клавіатури (Варіант А).`;
+          log.textContent = `Помилка (${ev.error}) — використовуйте диктування клавіатури.`;
+          input.focus();
         };
         rec.onend = () => {
-          if (wsLog.textContent.startsWith('🔴')) {
-            wsLog.textContent = 'Запис завершено.';
-          }
+          if (log.textContent.startsWith('Слухаю')) log.textContent = 'Готово.';
         };
         rec.start();
-      } catch (err) {
-        wsLog.textContent = `Помилка запуску: ${err.message}. Використайте Варіант А.`;
+      } catch {
+        log.textContent = 'Помилка запуску — використовуйте диктування клавіатури.';
+        input.focus();
       }
     });
   </script>
