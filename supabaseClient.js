@@ -140,8 +140,8 @@ function createInitialLocalState() {
       budget_rules: JSON.parse(JSON.stringify(DEFAULT_BUDGET_RULES))
     },
     members: [
-      { user_id: 'local-user-1', slot: 1, display_name: 'Влад', income_role: 'primary' },
-      { user_id: 'local-user-2', slot: 2, display_name: 'Партнерка', income_role: 'partner' }
+      { user_id: 'local-user-1', slot: 1, display_name: 'Vlad', income_role: 'primary' },
+      { user_id: 'local-user-2', slot: 2, display_name: 'Masha', income_role: 'partner' }
     ],
     categories: JSON.parse(JSON.stringify(DEFAULT_CATEGORIES)),
     recurringPayments,

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'home-finance-v5';
+const CACHE_NAME = 'home-finance-v6';
 const ASSETS = [
   './',
   './index.html',

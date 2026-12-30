@@ -137,8 +137,20 @@ function getLearnedRulesObj() {
   return map;
 }
 
+function getMemberNameByRole(role) {
+  const members = ui.data.members || [];
+  const match = role === 'partner'
+    ? members.find((m) => m.income_role === 'partner' || Number(m.slot) === 2)
+    : members.find((m) => m.income_role === 'primary' || Number(m.slot) === 1);
+  if (match?.display_name) return match.display_name;
+  return role === 'partner' ? 'Masha' : 'Vlad';
+}
+
 function getExpenseEnvelopeChoices(activePersonalKey = getActivePersonalKey()) {
-  const selfLabel = activePersonalKey === 'self_partner' ? 'Собі (Партнерка)' : 'Собі (Влад)';
+  const selfName = activePersonalKey === 'self_partner'
+    ? getMemberNameByRole('partner')
+    : getMemberNameByRole('primary');
+  const selfLabel = `Собі (${selfName})`;
   return [
     { key: 'food', label: 'Їжа', color: '#4B8B6B' },
     { key: 'fuel', label: 'Пальне', color: '#C78338' },
@@ -150,8 +162,8 @@ function getExpenseEnvelopeChoices(activePersonalKey = getActivePersonalKey()) {
 }
 
 function getShortEnvelopeLabel(key) {
-  if (key === 'self_vlad') return 'Собі (Влад)';
-  if (key === 'self_partner') return 'Собі (Партнерка)';
+  if (key === 'self_vlad') return `Собі (${getMemberNameByRole('primary')})`;
+  if (key === 'self_partner') return `Собі (${getMemberNameByRole('partner')})`;
   return ENVELOPE_META[key]?.shortLabel || key || 'Лишається';
 }
 
@@ -233,6 +245,180 @@ async function copyTextToClipboard(text) {
   }
 }
 
+// --- ВХІД (Vlad / Masha) ТА FACE ID / TOUCH ID (WebAuthn Platform Lock) ---
+const BIOMETRIC_KEY = 'hf_biometric_lock_v1';
+const BIOMETRIC_UNLOCKED_KEY = 'hf_biometric_unlocked_v1';
+const BIOMETRIC_GRACE_MS = 30000;
+let lastHiddenAt = 0;
+
+function normalizeLoginEmail(raw) {
+  const v = String(raw || '').trim().toLowerCase();
+  if (v === 'vlad' || v === 'влад') return 'vlad@home.budget';
+  if (v === 'masha' || v === 'маша' || v === 'maria' || v === 'марія') return 'masha@home.budget';
+  return v;
+}
+
+function bytesToBase64Url(buf) {
+  const bytes = new Uint8Array(buf);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function base64UrlToBytes(str) {
+  const norm = String(str || '').replace(/-/g, '+').replace(/_/g, '/');
+  const padded = norm + '='.repeat((4 - (norm.length % 4)) % 4);
+  const bin = atob(padded);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function getBiometricConfig() {
+  try {
+    const raw = localStorage.getItem(BIOMETRIC_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveBiometricConfig(cfg) {
+  try {
+    localStorage.setItem(BIOMETRIC_KEY, JSON.stringify(cfg));
+  } catch { /* ignore */ }
+}
+
+function clearBiometricConfig() {
+  try {
+    localStorage.removeItem(BIOMETRIC_KEY);
+  } catch { /* ignore */ }
+}
+
+function isBiometricAvailable() {
+  return Boolean(window.isSecureContext && window.PublicKeyCredential && navigator.credentials);
+}
+
+function isBiometricEnabledForCurrentUser() {
+  const cfg = getBiometricConfig();
+  const user = backend.getCurrentUser();
+  return Boolean(cfg?.enabled && cfg.credentialId && user?.id && cfg.userId === user.id);
+}
+
+async function enableBiometricLock() {
+  if (!isBiometricAvailable()) {
+    showToast('Face ID недоступний у цьому браузері або без HTTPS');
+    return;
+  }
+  const user = backend.getCurrentUser();
+  const me = getCurrentMember();
+  if (!user?.id) return;
+  const label = me?.display_name || user.email || 'Користувач';
+
+  try {
+    const challenge = crypto.getRandomValues(new Uint8Array(32));
+    const userIdBytes = new TextEncoder().encode(user.id);
+    const cred = await navigator.credentials.create({
+      publicKey: {
+        challenge,
+        rp: { name: 'Наш Бюджет', id: window.location.hostname },
+        user: {
+          id: userIdBytes,
+          name: user.email || label,
+          displayName: label
+        },
+        pubKeyCredParams: [
+          { type: 'public-key', alg: -7 },
+          { type: 'public-key', alg: -257 }
+        ],
+        authenticatorSelection: {
+          authenticatorAttachment: 'platform',
+          userVerification: 'required',
+          residentKey: 'preferred'
+        },
+        timeout: 60000,
+        attestation: 'none'
+      }
+    });
+    if (!cred?.rawId) throw new Error('Не вдалося створити ключ Face ID');
+    saveBiometricConfig({
+      enabled: true,
+      credentialId: bytesToBase64Url(cred.rawId),
+      userId: user.id,
+      label
+    });
+    sessionStorage.setItem(BIOMETRIC_UNLOCKED_KEY, '1');
+    showToast('Face ID увімкнено ✓');
+    renderAll();
+  } catch (err) {
+    if (err?.name === 'NotAllowedError') {
+      showToast('Скасовано користувачем');
+    } else {
+      showToast(err?.message || 'Не вдалося увімкнути Face ID');
+    }
+  }
+}
+
+function disableBiometricLock() {
+  clearBiometricConfig();
+  showToast('Face ID вимкнено');
+  renderAll();
+}
+
+function hideBiometricLockScreen() {
+  document.getElementById('biometric-lock-screen')?.classList.add('hidden');
+  document.getElementById('lock-error')?.classList.add('hidden');
+}
+
+function showBiometricLockScreen() {
+  const me = getCurrentMember();
+  const cfg = getBiometricConfig();
+  const label = me?.display_name || cfg?.label || 'Користувач';
+  const labelEl = document.getElementById('lock-user-label');
+  if (labelEl) labelEl.textContent = `${label} · підтвердьте Face ID`;
+  document.getElementById('lock-error')?.classList.add('hidden');
+  document.getElementById('auth-screen')?.classList.add('hidden');
+  document.getElementById('app-shell')?.classList.add('hidden');
+  document.getElementById('biometric-lock-screen')?.classList.remove('hidden');
+}
+
+async function unlockWithBiometric() {
+  const errEl = document.getElementById('lock-error');
+  if (errEl) errEl.classList.add('hidden');
+  const cfg = getBiometricConfig();
+  if (!cfg?.credentialId || !isBiometricAvailable()) {
+    if (errEl) {
+      errEl.textContent = 'Face ID недоступний — увійдіть паролем';
+      errEl.classList.remove('hidden');
+    }
+    return;
+  }
+  try {
+    const challenge = crypto.getRandomValues(new Uint8Array(32));
+    const assertion = await navigator.credentials.get({
+      publicKey: {
+        challenge,
+        rpId: window.location.hostname,
+        allowCredentials: [{ id: base64UrlToBytes(cfg.credentialId), type: 'public-key' }],
+        userVerification: 'required',
+        timeout: 60000
+      }
+    });
+    if (!assertion) throw new Error('Підтвердження не пройдено');
+    sessionStorage.setItem(BIOMETRIC_UNLOCKED_KEY, '1');
+    hideBiometricLockScreen();
+    showAppShell();
+    consumeLaunchAction();
+  } catch (err) {
+    if (errEl) {
+      errEl.textContent = err?.name === 'NotAllowedError'
+        ? 'Скасовано — спробуйте ще раз або увійдіть паролем'
+        : (err?.message || 'Не вдалося розблокувати через Face ID');
+      errEl.classList.remove('hidden');
+    }
+  }
+}
+
 // --- ІНІЦІАЛІЗАЦІЯ ТА ЗАВАНТАЖЕННЯ ---
 async function boot() {
   hydrateStaticIcons();
@@ -247,38 +433,48 @@ async function boot() {
     return;
   }
 
-  showAppShell();
   const cached = backend.getCachedSnapshot();
   if (cached) {
     ui.data = cached;
-    renderAll();
   }
+
+  const needsBioLock = isBiometricEnabledForCurrentUser() && sessionStorage.getItem(BIOMETRIC_UNLOCKED_KEY) !== '1';
+  if (needsBioLock) {
+    showBiometricLockScreen();
+    await syncData({ silent: true, keepHidden: true });
+    return;
+  }
+
+  showAppShell();
+  if (cached) renderAll();
   await syncData({ silent: Boolean(cached) });
   if (backend.isAuthenticated()) consumeLaunchAction();
 }
 
 function showAuthScreen() {
+  hideBiometricLockScreen();
   document.getElementById('auth-screen').classList.remove('hidden');
   document.getElementById('app-shell').classList.add('hidden');
 }
 
 function showAppShell() {
+  hideBiometricLockScreen();
   document.getElementById('auth-screen').classList.add('hidden');
   document.getElementById('app-shell').classList.remove('hidden');
 }
 
-async function syncData({ silent = false } = {}) {
+async function syncData({ silent = false, keepHidden = false } = {}) {
   try {
     const fresh = await backend.fetchAllData();
     ui.data = fresh;
     renderAll();
-    if (!silent) showToast('Дані оновлено');
+    if (!silent && !keepHidden) showToast('Дані оновлено');
   } catch (err) {
     if (!backend.isAuthenticated()) {
       showAuthScreen();
       return;
     }
-    showToast(err.message || 'Помилка оновлення');
+    if (!keepHidden) showToast(err.message || 'Помилка оновлення');
   }
 }
 
@@ -812,11 +1008,11 @@ function renderSettingsView(fin) {
           <form id="budget-rules-form">
             <div class="two-col">
               <div class="field">
-                <label>Собі — Влад (мін. %)</label>
+                <label>Собі — ${esc(getMemberNameByRole('primary'))} (мін. %)</label>
                 <input name="selfPercentMin" class="input tabular" type="number" min="15" max="80" value="${r.selfPercentMin}" />
               </div>
               <div class="field">
-                <label>Собі — Партнерка (%)</label>
+                <label>Собі — ${esc(getMemberNameByRole('partner'))} (%)</label>
                 <input name="partnerSelfPercent" class="input tabular" type="number" min="0" max="80" value="${r.partnerSelfPercent}" />
               </div>
             </div>
@@ -917,6 +1113,20 @@ function renderSettingsView(fin) {
         </div>
 
         <div class="info-card">
+          <h2 class="sheet-title" style="margin-bottom:8px;">Вхід і безпека</h2>
+          <div class="list-stack">
+            ${isBiometricEnabledForCurrentUser()
+              ? `<div class="sub-stat">Face ID / Touch ID увімкнено для цього пристрою.</div>
+                 <button type="button" class="btn btn-sand btn-sm btn-block" data-action="disable-biometric">Вимкнути Face ID</button>`
+              : `<div class="sub-stat">Заблокуйте відкриття бюджету через Face ID або Touch ID.</div>
+                 <button type="button" class="btn btn-espresso btn-sm btn-block" data-action="enable-biometric">Увімкнути Face ID / Touch ID</button>`}
+            ${backend.mode === 'cloud'
+              ? `<button type="button" class="btn btn-sand btn-sm btn-block" data-action="open-password-modal">Змінити пароль входу</button>`
+              : ''}
+          </div>
+        </div>
+
+        <div class="info-card">
           <h2 class="sheet-title" style="margin-bottom:8px;">Учасники та дані</h2>
           <div class="list-stack" style="margin-bottom:10px;">
             ${(ui.data.members || []).map((m) => `
@@ -932,12 +1142,12 @@ function renderSettingsView(fin) {
             <button type="button" class="btn btn-sand btn-sm btn-block" data-action="export-csv">Експорт усіх операцій у CSV</button>
             ${backend.mode === 'local'
               ? `<div class="two-col">
-                   <button type="button" class="btn btn-sand btn-sm" data-action="switch-local-user" data-slot="1">Активний: Влад</button>
-                   <button type="button" class="btn btn-sand btn-sm" data-action="switch-local-user" data-slot="2">Активний: Партнерка</button>
+                   <button type="button" class="btn btn-sand btn-sm" data-action="switch-local-user" data-slot="1">Активний: ${esc(getMemberNameByRole('primary'))}</button>
+                   <button type="button" class="btn btn-sand btn-sm" data-action="switch-local-user" data-slot="2">Активний: ${esc(getMemberNameByRole('partner'))}</button>
                  </div>
                  <button type="button" class="btn btn-sand btn-sm btn-block" data-action="load-local-demo">Завантажити демо (січень 2027, 2 000 €)</button>
                  <button type="button" class="btn btn-danger btn-sm btn-block" data-action="reset-local-demo">Скинути локальні дані</button>`
-              : `<button type="button" class="btn btn-sand btn-sm btn-block" data-action="open-password-modal">Змінити пароль входу</button>`}
+              : ''}
             <button type="button" class="btn btn-danger btn-sm btn-block" data-action="logout">Вийти з акаунта</button>
           </div>
         </div>
@@ -1037,8 +1247,8 @@ function openIncomeModal() {
       </div>
 
       <div class="segmented">
-        <button type="button" class="seg-btn ${role === 'primary' ? 'active' : ''}" data-inc-role="primary">Влад</button>
-        <button type="button" class="seg-btn ${role === 'partner' ? 'active' : ''}" data-inc-role="partner">Партнерка</button>
+        <button type="button" class="seg-btn ${role === 'primary' ? 'active' : ''}" data-inc-role="primary">${esc(getMemberNameByRole('primary'))}</button>
+        <button type="button" class="seg-btn ${role === 'partner' ? 'active' : ''}" data-inc-role="partner">${esc(getMemberNameByRole('partner'))}</button>
       </div>
 
       <div class="field">
@@ -1161,7 +1371,7 @@ function openIncomeModal() {
         for (const a of pv.allocations) {
           if (a.amountCents > 0) chipsByKey[a.envelopeKey] = a.amountCents;
         }
-        const whoLabel = role === 'partner' ? 'Партнерка' : 'Влад';
+        const whoLabel = getMemberNameByRole(role);
         ui.selectedMonth = bm;
         ui.activeTab = 'home';
         if (entryDate <= todayISO()) {
@@ -1933,20 +2143,40 @@ function openPasswordModal() {
     </div>
     <form id="pw-form">
       <div class="field">
-        <label>Новий пароль (мін. 8 символів)</label>
-        <input id="new-pw" class="input" type="password" minlength="8" required />
+        <label for="new-pw">Новий пароль (мін. 6 символів)</label>
+        <input id="new-pw" class="input" type="password" minlength="6" autocomplete="new-password" required />
       </div>
+      <div class="field">
+        <label for="new-pw-confirm">Повторіть новий пароль</label>
+        <input id="new-pw-confirm" class="input" type="password" minlength="6" autocomplete="new-password" required />
+      </div>
+      <div id="pw-error" class="form-error hidden"></div>
       <button type="submit" class="btn btn-primary btn-block">Оновити пароль</button>
     </form>
   `);
   document.getElementById('pw-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
+    const pw = document.getElementById('new-pw').value;
+    const pw2 = document.getElementById('new-pw-confirm').value;
+    const errEl = document.getElementById('pw-error');
+    errEl.classList.add('hidden');
+    if (pw.length < 6) {
+      errEl.textContent = 'Мінімум 6 символів';
+      errEl.classList.remove('hidden');
+      return;
+    }
+    if (pw !== pw2) {
+      errEl.textContent = 'Паролі не збігаються';
+      errEl.classList.remove('hidden');
+      return;
+    }
     try {
-      await backend.updatePassword(document.getElementById('new-pw').value);
+      await backend.updatePassword(pw);
       closeModal();
       showToast('Пароль оновлено ✓');
     } catch (err) {
-      showToast(err.message);
+      errEl.textContent = err.message || 'Не вдалося оновити пароль';
+      errEl.classList.remove('hidden');
     }
   });
 }
@@ -2015,7 +2245,7 @@ function downloadCSV() {
 function bindGlobalEvents() {
   document.getElementById('login-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const email = document.getElementById('login-email').value;
+    const email = normalizeLoginEmail(document.getElementById('login-email').value);
     const password = document.getElementById('login-password').value;
     const errBox = document.getElementById('login-error');
     const btn = document.getElementById('login-submit-btn');
@@ -2025,6 +2255,7 @@ function bindGlobalEvents() {
 
     try {
       await backend.signIn(email, password);
+      sessionStorage.setItem(BIOMETRIC_UNLOCKED_KEY, '1');
       showAppShell();
       await syncData({ silent: true });
       showToast('Успішний вхід ✓');
@@ -2039,8 +2270,18 @@ function bindGlobalEvents() {
   });
 
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && backend.isAuthenticated() && backend.mode === 'cloud') {
-      syncData({ silent: true });
+    if (document.visibilityState === 'hidden') {
+      lastHiddenAt = Date.now();
+      return;
+    }
+    if (document.visibilityState === 'visible' && backend.isAuthenticated()) {
+      if (isBiometricEnabledForCurrentUser() && lastHiddenAt && Date.now() - lastHiddenAt >= BIOMETRIC_GRACE_MS) {
+        sessionStorage.removeItem(BIOMETRIC_UNLOCKED_KEY);
+        showBiometricLockScreen();
+        if (backend.mode === 'cloud') syncData({ silent: true, keepHidden: true });
+        return;
+      }
+      if (backend.mode === 'cloud') syncData({ silent: true });
     }
   });
 
@@ -2113,10 +2354,16 @@ function bindGlobalEvents() {
 
     if (act === 'fill-login') {
       const slot = actEl.dataset.slot;
-      document.getElementById('login-email').value = slot === '2' ? 'partner2@home.budget' : 'partner1@home.budget';
+      document.getElementById('login-email').value = slot === '2' ? 'masha@home.budget' : 'vlad@home.budget';
+      document.querySelectorAll('[data-action="fill-login"]').forEach((b) => {
+        const isActive = b.dataset.slot === slot;
+        b.classList.toggle('btn-espresso', isActive);
+        b.classList.toggle('btn-sand', !isActive);
+      });
       document.getElementById('login-password').focus();
     } else if (act === 'enter-local-mode') {
       backend.enterLocalMode(1);
+      sessionStorage.setItem(BIOMETRIC_UNLOCKED_KEY, '1');
       showAppShell();
       await syncData({ silent: true });
       consumeLaunchAction();
@@ -2232,9 +2479,22 @@ function bindGlobalEvents() {
         'Скинути всі локальні записи на цьому пристрої?',
         async () => { backend.resetLocalState(); }
       );
+    } else if (act === 'enable-biometric') {
+      await enableBiometricLock();
+    } else if (act === 'disable-biometric') {
+      disableBiometricLock();
+    } else if (act === 'biometric-unlock') {
+      await unlockWithBiometric();
+    } else if (act === 'biometric-fallback-login') {
+      sessionStorage.removeItem(BIOMETRIC_UNLOCKED_KEY);
+      hideBiometricLockScreen();
+      await backend.signOut();
+      showAuthScreen();
     } else if (act === 'open-password-modal') {
       openPasswordModal();
     } else if (act === 'logout') {
+      sessionStorage.removeItem(BIOMETRIC_UNLOCKED_KEY);
+      hideBiometricLockScreen();
       await backend.signOut();
       showAuthScreen();
     }

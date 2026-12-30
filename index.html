@@ -26,18 +26,18 @@
       </div>
 
       <div class="quick-login-grid">
-        <button type="button" class="btn btn-sand btn-sm" data-action="fill-login" data-slot="1">Вхід 1 (Влад)</button>
-        <button type="button" class="btn btn-sand btn-sm" data-action="fill-login" data-slot="2">Вхід 2 (Партнерка)</button>
+        <button type="button" class="btn btn-sand btn-sm" data-action="fill-login" data-slot="1">Vlad</button>
+        <button type="button" class="btn btn-sand btn-sm" data-action="fill-login" data-slot="2">Masha</button>
       </div>
 
       <form id="login-form">
         <div class="field">
-          <label for="login-email">Логін (Email)</label>
-          <input id="login-email" class="input" type="email" required autocomplete="username" placeholder="partner1@home.budget" />
+          <label for="login-email">Користувач (Vlad або Masha)</label>
+          <input id="login-email" name="username" class="input" type="text" required autocomplete="username" autocapitalize="none" autocorrect="off" placeholder="Vlad або Masha" />
         </div>
         <div class="field">
           <label for="login-password">Пароль</label>
-          <input id="login-password" class="input" type="password" required autocomplete="current-password" placeholder="••••••••" />
+          <input id="login-password" name="password" class="input" type="password" required autocomplete="current-password" placeholder="••••••••" />
         </div>
         <div id="login-error" class="form-error hidden"></div>
         <button type="submit" id="login-submit-btn" class="btn btn-primary btn-block">Увійти в спільний бюджет</button>
@@ -51,6 +51,22 @@
           Перевірка голосу (УКР / ESP)
         </a>
       </div>
+    </div>
+  </section>
+
+  <!-- БЛОКУВАННЯ FACE ID / TOUCH ID -->
+  <section id="biometric-lock-screen" class="lock-screen hidden" aria-label="Блокування Face ID">
+    <div class="lock-card">
+      <div class="auth-logo">€</div>
+      <h1 class="lock-title">Наш Бюджет</h1>
+      <p id="lock-user-label" class="lock-sub">Заблоковано Face ID</p>
+      <div id="lock-error" class="form-error hidden"></div>
+      <button type="button" id="btn-biometric-unlock" class="btn btn-primary btn-block" data-action="biometric-unlock">
+        Увійти через Face ID
+      </button>
+      <button type="button" class="btn btn-dark-outline btn-sm btn-block" data-action="biometric-fallback-login">
+        Увійти паролем
+      </button>
     </div>
   </section>
 

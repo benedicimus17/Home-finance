@@ -5,8 +5,8 @@
  */
 
 export const ENVELOPE_META = {
-  self_vlad: { key: 'self_vlad', label: 'Собі', shortLabel: 'Собі (Влад)', color: '#56708A', icon: 'wallet', isPersonal: true },
-  self_partner: { key: 'self_partner', label: 'Собі', shortLabel: 'Собі (Партнерка)', color: '#56708A', icon: 'wallet', isPersonal: true },
+  self_vlad: { key: 'self_vlad', label: 'Собі', shortLabel: 'Собі (Vlad)', color: '#56708A', icon: 'wallet', isPersonal: true },
+  self_partner: { key: 'self_partner', label: 'Собі', shortLabel: 'Собі (Masha)', color: '#56708A', icon: 'wallet', isPersonal: true },
   fixed: { key: 'fixed', label: 'Фіксовані', shortLabel: 'Фіксовані', color: '#4F5A65', icon: 'home', isPersonal: false },
   food: { key: 'food', label: 'Їжа', shortLabel: 'Їжа', color: '#4B8B6B', icon: 'cart', isPersonal: false },
   fuel: { key: 'fuel', label: 'Пальне', shortLabel: 'Пальне', color: '#C78338', icon: 'fuel', isPersonal: false },
@@ -261,7 +261,7 @@ export function previewIncomeDistribution({
     left -= selfCents;
     allocations.push({
       envelopeKey: 'self_partner',
-      label: `Собі (Партнерка, ${pct}%)`,
+      label: `Собі (Masha, ${pct}%)`,
       amountCents: selfCents,
       targetCents: selfCents,
       alreadyFilledCents: Math.max(0, Math.round(Number(already.self_partner) || 0))
