@@ -1,10 +1,13 @@
-const CACHE_NAME = 'home-finance-v6';
+const CACHE_NAME = 'home-finance-v7';
 const ASSETS = [
   './',
   './index.html',
   './voice-test.html',
   './manifest.webmanifest',
   './icon.svg',
+  './apple-touch-icon.png',
+  './icon-192.png',
+  './icon-512.png',
   './styles.css',
   './accounting.js',
   './parser.js',
