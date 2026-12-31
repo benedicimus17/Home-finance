@@ -26,7 +26,7 @@ const SVG_ICONS = {
   home: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/></svg>',
   history: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>',
   settings: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1Z"/></svg>',
-  mic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><line x1="12" y1="18" x2="12" y2="21"/><line x1="9" y1="21" x2="15" y2="21"/></svg>',
+  mic: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><line x1="12" y1="18" x2="12" y2="21"/><line x1="9" y1="21" x2="15" y2="21"/></svg>',
   wallet: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 7H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2Z"/><circle cx="16.5" cy="13" r="1.2"/></svg>',
   cart: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="19" r="1.4"/><circle cx="17" cy="19" r="1.4"/><path d="M3 5h2l2.2 9.5a1.5 1.5 0 0 0 1.5 1.2h8.5a1.5 1.5 0 0 0 1.4-1.1L20 8H6.2"/></svg>',
   fuel: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 20V6a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v14"/><path d="M4 20h12"/><path d="M15 9h2a2 2 0 0 1 2 2v5a1.5 1.5 0 0 1-3 0v-3h-1"/><rect x="7.5" y="7" width="5" height="4" rx="0.8"/></svg>',
@@ -248,10 +248,24 @@ async function copyTextToClipboard(text) {
 // --- ВХІД (Vlad / Masha) ТА FACE ID / TOUCH ID (WebAuthn Platform Lock) ---
 const BIOMETRIC_KEY = 'hf_biometric_lock_v1';
 const BIOMETRIC_DISABLED_KEY = 'hf_biometric_disabled_v1';
+const BIOMETRIC_GRACE_MS = 30000;
 const BIOMETRIC_PROMPT_GRACE_MS = 1500;
 let unlockedThisLaunch = false;
+let lastBackgroundAt = 0;
 let lastUnlockAt = 0;
 let biometricPromptInFlight = false;
+let activeRecognition = null;
+
+function stopActiveRecognition() {
+  if (!activeRecognition) return;
+  try {
+    activeRecognition.onresult = null;
+    activeRecognition.onerror = null;
+    activeRecognition.onend = null;
+    activeRecognition.stop();
+  } catch { /* ignore */ }
+  activeRecognition = null;
+}
 
 function getValidRpId() {
   const host = String(window.location.hostname || '').trim();
@@ -1222,7 +1236,7 @@ function renderSettingsView(fin) {
             ${backend.mode === 'cloud'
               ? `<button type="button" class="btn btn-sand btn-sm btn-block" data-action="open-password-modal">Змінити пароль входу</button>`
               : ''}
-            <div class="sub-stat" style="text-align:center;">Версія v9</div>
+            <div class="sub-stat" style="text-align:center;">Версія v10</div>
           </div>
         </div>
 
@@ -1269,6 +1283,7 @@ function openModal(html) {
 }
 
 function closeModal() {
+  stopActiveRecognition();
   const root = document.getElementById('modal-root');
   root.innerHTML = '';
   root.classList.add('hidden');
@@ -1778,17 +1793,17 @@ function openVoiceModal({ autoFocus = false } = {}) {
         </div>
       </div>
 
+      <button type="button" id="btn-start-mic" class="voice-mic-cta tactile ${listening ? 'listening' : ''}" aria-label="${listening ? 'Зупинити запис' : 'Говорити'}">
+        ${listening
+          ? `<span class="voice-mic-dot" aria-hidden="true"></span><span>Слухаю (${lang === 'es' ? 'ES' : 'УКР'})… натисніть, щоб стоп</span>`
+          : `<span class="ico-slot">${SVG_ICONS.mic}</span><span>Натисніть і говоріть (${lang === 'es' ? 'ES' : 'УКР'})</span>`}
+      </button>
+
       <div style="display:flex;gap:8px;margin-bottom:8px;">
         <input id="voice-raw-input" class="input" type="text" autocomplete="off"
           placeholder="${lang === 'es' ? 'Ej.: gasolina 40 euros' : 'Напр.: кава 3 євро 50 і навушники 25 євро'}"
           value="${esc(phrase)}" style="flex:1;" />
-        <button type="button" id="btn-start-mic" class="btn ${listening ? 'btn-danger' : 'btn-primary'} btn-sm" style="min-width:48px;min-height:44px;" aria-label="Слухати">
-          ${listening ? '●' : SVG_ICONS.mic}
-        </button>
-      </div>
-
-      <div style="display:flex;gap:8px;margin-bottom:10px;">
-        <button type="button" id="btn-parse-now" class="btn btn-sand btn-sm btn-block">Розібрати фразу</button>
+        <button type="button" id="btn-parse-now" class="btn btn-sand btn-sm" style="min-height:44px;white-space:nowrap;">Розібрати</button>
       </div>
 
       ${micNotice ? `<div class="sub-stat" style="margin-bottom:8px;color:var(--warn-text);">${esc(micNotice)}</div>` : ''}
@@ -1844,50 +1859,71 @@ function openVoiceModal({ autoFocus = false } = {}) {
 
     document.getElementById('btn-start-mic')?.addEventListener('click', () => {
       syncDraftInputs();
-      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-      const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
-        (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-      const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+      if (listening) {
+        stopActiveRecognition();
+        listening = false;
+        micNotice = '';
+        parsePhraseIntoDrafts();
+        renderVoiceSheet();
+        return;
+      }
 
-      if (!SR || !window.isSecureContext || getEffectiveVoiceMode() === 'keyboard' || (isIOS && isStandalone)) {
-        micNotice = 'Натисніть 🎤 на клавіатурі iPhone у полі вище, а потім «Розібрати фразу».';
+      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SR || !window.isSecureContext) {
+        micNotice = 'Вбудований мікрофон тут недоступний — натисніть 🎤 на клавіатурі iPhone у полі нижче, потім «Розібрати».';
         renderVoiceSheet();
         document.getElementById('voice-raw-input')?.focus();
         return;
       }
 
       try {
+        stopActiveRecognition();
         const rec = new SR();
+        activeRecognition = rec;
         rec.lang = lang === 'es' ? 'es-ES' : 'uk-UA';
-        rec.interimResults = false;
+        rec.interimResults = true;
         rec.continuous = false;
-        listening = true;
-        micNotice = `Слухаю (${lang === 'es' ? 'ES' : 'UK'})...`;
-        renderVoiceSheet();
 
         rec.onresult = (ev) => {
           phrase = Array.from(ev.results).map((r) => r[0].transcript).join(' ');
-          listening = false;
-          micNotice = '';
-          parsePhraseIntoDrafts();
-          renderVoiceSheet();
+          const inputEl = document.getElementById('voice-raw-input');
+          if (inputEl) inputEl.value = phrase;
+          const isFinal = Array.from(ev.results).some((r) => r.isFinal);
+          if (isFinal) {
+            listening = false;
+            activeRecognition = null;
+            micNotice = '';
+            parsePhraseIntoDrafts();
+            renderVoiceSheet();
+          }
         };
-        rec.onerror = () => {
+        rec.onerror = (ev) => {
           listening = false;
-          micNotice = 'Мікрофон перервався — продиктуйте через 🎤 на клавіатурі iPhone.';
+          activeRecognition = null;
+          const code = ev?.error || '';
+          micNotice = code === 'not-allowed' || code === 'service-not-allowed'
+            ? 'Доступ до мікрофона вимкнено в Safari/iOS — дозвольте його або натисніть 🎤 на клавіатурі iPhone.'
+            : 'Не вдалося розпізнати голос — продиктуйте через 🎤 на клавіатурі iPhone у полі нижче.';
           renderVoiceSheet();
           document.getElementById('voice-raw-input')?.focus();
         };
         rec.onend = () => {
+          if (activeRecognition === rec) activeRecognition = null;
           if (listening) {
             listening = false;
+            parsePhraseIntoDrafts();
             renderVoiceSheet();
           }
         };
+        // Запускаємо розпізнавання ДО перемальовки, щоб iOS WebKit зберіг жест користувача
         rec.start();
+        listening = true;
+        micNotice = `Говоріть (${lang === 'es' ? 'ES' : 'УКР'})…`;
+        renderVoiceSheet();
       } catch {
         listening = false;
-        micNotice = 'Скористайтеся 🎤 на клавіатурі iPhone у полі вище.';
+        activeRecognition = null;
+        micNotice = 'Натисніть 🎤 на клавіатурі iPhone у полі нижче, потім «Розібрати».';
         renderVoiceSheet();
         document.getElementById('voice-raw-input')?.focus();
       }
@@ -2381,11 +2417,18 @@ function bindGlobalEvents() {
     }
   });
 
-  const lockIfRequiredNow = ({ autoScan = false } = {}) => {
+  const checkLockAfterBackground = ({ force = false, autoScan = true } = {}) => {
     if (!backend.isAuthenticated() || biometricPromptInFlight) return;
-    if (Date.now() - lastUnlockAt < BIOMETRIC_PROMPT_GRACE_MS) return;
     if (!shouldEnforceBiometricGate()) return;
+    if (!force) {
+      if (Date.now() - lastUnlockAt < BIOMETRIC_PROMPT_GRACE_MS) return;
+      if (unlockedThisLaunch && (!lastBackgroundAt || Date.now() - lastBackgroundAt < BIOMETRIC_GRACE_MS)) {
+        lastBackgroundAt = 0;
+        return;
+      }
+    }
     unlockedThisLaunch = false;
+    lastBackgroundAt = 0;
     if (isBiometricEnabledForCurrentUser()) {
       showBiometricLockScreen();
       if (autoScan) unlockWithBiometric({ silentCancel: true });
@@ -2396,28 +2439,22 @@ function bindGlobalEvents() {
 
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') {
-      // Одразу ховаємо баланс (і в перемикачі програм iPhone), щойно застосунок іде у фон
-      lockIfRequiredNow({ autoScan: false });
+      if (!biometricPromptInFlight) lastBackgroundAt = Date.now();
       return;
     }
     if (document.visibilityState === 'visible' && backend.isAuthenticated()) {
-      if (!unlockedThisLaunch && isBiometricEnabledForCurrentUser()) {
-        showBiometricLockScreen();
-        unlockWithBiometric({ silentCancel: true });
-      } else if (!unlockedThisLaunch && backend.mode === 'cloud' && !isBiometricDisabledForCurrentUser()) {
-        showBiometricSetupScreen();
-      }
+      checkLockAfterBackground({ autoScan: true });
       if (backend.mode === 'cloud') syncData({ silent: true, keepHidden: !unlockedThisLaunch });
     }
   });
 
   window.addEventListener('pagehide', () => {
-    lockIfRequiredNow({ autoScan: false });
+    if (!biometricPromptInFlight) lastBackgroundAt = Date.now();
   });
 
   window.addEventListener('pageshow', (e) => {
-    if (e.persisted && backend.isAuthenticated() && shouldEnforceBiometricGate()) {
-      lockIfRequiredNow({ autoScan: true });
+    if (e.persisted && backend.isAuthenticated()) {
+      checkLockAfterBackground({ autoScan: true });
     }
   });
 

@@ -1610,6 +1610,50 @@ a:focus-visible {
   display: block;
 }
 
+.voice-mic-cta {
+  width: 100%;
+  min-height: 54px;
+  border-radius: 16px;
+  border: 1px solid var(--hero-bg);
+  background: var(--hero-bg);
+  color: var(--status-green-hero);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  font-size: 15.5px;
+  font-weight: 700;
+  margin-bottom: 10px;
+  cursor: pointer;
+}
+
+.voice-mic-cta svg {
+  width: 22px;
+  height: 22px;
+  display: block;
+  flex-shrink: 0;
+}
+
+.voice-mic-cta.listening {
+  background: #B42318;
+  border-color: #B42318;
+  color: #FFFFFF;
+}
+
+.voice-mic-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  background: #FFFFFF;
+  flex-shrink: 0;
+  animation: micPulse 1s ease-in-out infinite;
+}
+
+@keyframes micPulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.35); opacity: 0.55; }
+}
+
 /* Reduced motion */
 @media (prefers-reduced-motion: reduce) {
   .hero-aura,
