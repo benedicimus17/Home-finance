@@ -54,6 +54,10 @@ const BUILTIN_ENVELOPE_KEYWORDS = [
       'заправка', 'заправку', 'бензин', 'пальне', 'паливо', 'дизель',
       'gasolina', 'gasolinera', 'diesel', 'diésel', 'repsol', 'cepsa', 'combustible', 'bp'
     ]
+  },
+  {
+    envelopeKey: 'travel',
+    keywords: ['подорож', 'відпустка', 'квиток', 'літак', 'viaje', 'vuelo', 'hotel']
   }
 ];
 

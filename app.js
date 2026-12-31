@@ -2,16 +2,22 @@ import {
   DEFAULT_BUDGET_RULES,
   ENVELOPE_META,
   computeFinancialState,
+  createRequestId,
   formatEuroCents,
+  formatMonthAccusative,
   formatMonthTitle,
   formatShortMonthGenitive,
   fromCents,
   generateCSV,
   getMonthKey,
+  isAdvanceIncomeTx,
   normalizeBudgetRules,
+  normalizeEnvelopeKey,
   previewIncomeDistribution,
   shiftMonth,
   splitEuroCentsParts,
+  suggestBillingMonthForExpense,
+  suggestBillingMonthForIncome,
   toCents
 } from './accounting.js';
 import {
@@ -32,6 +38,7 @@ const SVG_ICONS = {
   fuel: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 20V6a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v14"/><path d="M4 20h12"/><path d="M15 9h2a2 2 0 0 1 2 2v5a1.5 1.5 0 0 1-3 0v-3h-1"/><rect x="7.5" y="7" width="5" height="4" rx="0.8"/></svg>',
   calendar: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></svg>',
   shield: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6l7-3Z"/></svg>',
+  plane: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2Z"/></svg>',
   x: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>'
 };
 
@@ -54,7 +61,8 @@ const ui = {
       initial_balance: 0,
       voice_mode: 'keyboard',
       voice_lang: 'uk',
-      budget_rules: DEFAULT_BUDGET_RULES
+      budget_rules: DEFAULT_BUDGET_RULES,
+      reconciled_months: {}
     },
     members: [],
     categories: [],
@@ -62,6 +70,7 @@ const ui = {
     debts: [],
     annualPayments: [],
     incomeAllocations: [],
+    envelopeTransfers: [],
     wordRules: [],
     transactions: []
   }
@@ -88,6 +97,20 @@ function formatHumanDate(iso) {
   const base = `${d || 1} ${shortM[(m || 1) - 1]}`;
   if (iso === t) return `Сьогодні, ${base}`;
   return base;
+}
+
+const inFlightSubmits = new Set();
+async function withSubmitLock(key, btn, fn) {
+  if (inFlightSubmits.has(key)) return;
+  inFlightSubmits.add(key);
+  const prevDisabled = btn ? btn.disabled : false;
+  if (btn) btn.disabled = true;
+  try {
+    return await fn();
+  } finally {
+    inFlightSubmits.delete(key);
+    if (btn && btn.isConnected) btn.disabled = prevDisabled;
+  }
 }
 
 let toastTimer = null;
@@ -157,18 +180,26 @@ function getExpenseEnvelopeChoices(activePersonalKey = getActivePersonalKey()) {
     { key: 'remaining', label: 'Лишається', color: '#1F6B48' },
     { key: activePersonalKey, label: selfLabel, color: '#56708A' },
     { key: 'annual', label: 'Річні', color: '#7F687E' },
-    { key: 'reserve', label: 'Запас', color: '#2F7068' }
+    { key: 'deposit', label: 'Депозит', color: '#2F7068' },
+    { key: 'travel', label: 'Подорож', color: '#4E6E91' }
   ];
 }
 
 function getShortEnvelopeLabel(key) {
-  if (key === 'self_vlad') return `Собі (${getMemberNameByRole('primary')})`;
-  if (key === 'self_partner') return `Собі (${getMemberNameByRole('partner')})`;
-  return ENVELOPE_META[key]?.shortLabel || key || 'Лишається';
+  const nk = normalizeEnvelopeKey(key);
+  if (nk === 'self_vlad') return `Собі (${getMemberNameByRole('primary')})`;
+  if (nk === 'self_partner') return `Собі (${getMemberNameByRole('partner')})`;
+  return ENVELOPE_META[nk]?.shortLabel || nk || 'Лишається';
 }
 
 function buildRadialDialSVG(litTicks, status, totalTicks = 48) {
-  const litColor = status === 'red' ? '#F57C73' : status === 'yellow' ? '#F2B84B' : '#52DB9D';
+  const litColor = status === 'red'
+    ? '#F57C73'
+    : status === 'yellow'
+      ? '#F2B84B'
+      : status === 'waiting'
+        ? '#B0A79C'
+        : '#52DB9D';
   const dimColor = '#3B3530';
   const lines = [];
   for (let i = 0; i < totalTicks; i += 1) {
@@ -640,7 +671,9 @@ function renderAll() {
     ? '#F57C73'
     : fin.pace.status === 'yellow'
       ? '#F2B84B'
-      : '#52DB9D';
+      : fin.pace.status === 'waiting'
+        ? '#B0A79C'
+        : '#52DB9D';
   document.documentElement.style.setProperty('--accent-hero', statusAccent);
 
   document.querySelectorAll('.side-link[data-tab]').forEach((btn) => {
@@ -666,8 +699,11 @@ function renderHomeView(fin) {
   const isLongNumber = `${parts.sign}${parts.wholeStr}`.length >= 6;
   const heroIntSizeStyle = isLongNumber ? 'font-size:32px;' : '';
 
-  // Правка #4: рівно 1 рядок під цифрою — слово стану і сума на день
-  const paceLine = `${fin.pace.label} · ${formatEuroCents(fin.pace.perDayCents)} / день`;
+  // Правка #4: рівно 1 рядок під цифрою — слово стану і сума на день (або «Чекаємо зарплату» до зарплати)
+  const heroEyebrow = fin.pace.status === 'waiting' ? 'До зарплати' : 'Лишається на місяць';
+  const paceLine = fin.pace.status === 'waiting'
+    ? fin.pace.label
+    : `${fin.pace.label} · ${formatEuroCents(fin.pace.perDayCents)} / день`;
 
   const envelopesHTML = fin.homeEnvelopes.map((env) => {
     const barColor = env.isOverspend ? '#B42318' : env.color;
@@ -729,6 +765,113 @@ function renderHomeView(fin) {
     : `${fin.unplannedThisMonth.count} покупок`;
   const prevUnplannedText = `${fin.unplannedPrevMonth.count} · ${formatEuroCents(fin.unplannedPrevMonth.totalCents)}`;
 
+  const invariantErrorHTML = !fin.invariant.ok
+    ? `<div class="info-card danger" data-invariant-error>
+         <div style="font-size:13px;font-weight:700;">Помилка балансу конвертів</div>
+         <div style="font-size:12.5px;margin-top:2px;" class="tabular">
+           Розбіжність: ${esc(formatEuroCents(fin.invariant.diffCents, { showPlus: true }))} (сума 9 конвертів не збігається з рахунком).
+         </div>
+       </div>`
+    : '';
+
+  const unallocatedHTML = fin.invariant.hasUnallocated
+    ? `<div class="info-card warn" data-unallocated-notice>
+         <div style="font-size:13px;font-weight:700;">Є нерозподілений дохід: ${esc(formatEuroCents(fin.invariant.unallocatedIncomeCents))}</div>
+         <div style="font-size:12.5px;margin-top:2px;">Старий запис без розбиття по конвертах — перевірте в Історії.</div>
+       </div>`
+    : '';
+
+  const advanceHTML = fin.upcomingAdvance
+    ? `<div class="info-card" data-upcoming-advance>
+         <div class="week-row">
+           <span class="week-label">Уже на ${esc(fin.upcomingAdvance.label)}</span>
+           <span class="week-val tabular" style="font-size:16px;">${esc(formatEuroCents(fin.upcomingAdvance.amountCents))}</span>
+         </div>
+       </div>`
+    : '';
+
+  const salaryAlertHTML = fin.salaryMissingAlert
+    ? `<div class="info-card warn" data-salary-missing-alert>
+         <div class="week-row" style="align-items:center;">
+           <div>
+             <div style="font-size:13px;font-weight:700;">Ще не додано зарплату</div>
+             <div style="font-size:12px;">Після ${fin.rules.salaryDueByDay}-го числа новий місяць ще не почався.</div>
+           </div>
+           <button type="button" class="bill-pay-btn tactile" data-action="open-income">Додати</button>
+         </div>
+       </div>`
+    : '';
+
+  const depositLoanHTML = fin.depositLoans.totalOutstandingCents > 0
+    ? `<div class="info-card warn" data-deposit-loan-notice>
+         <div class="week-row">
+           <span style="font-size:13px;font-weight:700;">Позичено з депозиту</span>
+           <span class="tabular" style="font-size:14px;font-weight:700;">${esc(formatEuroCents(fin.depositLoans.totalOutstandingCents))}</span>
+         </div>
+         <div style="font-size:12px;margin-top:2px;">Автоматично повернеться із «Фіксованих» після зарплати.</div>
+       </div>`
+    : '';
+
+  const depositWarningsHTML = (fin.depositWarnings || []).map((w) => `
+    <div class="info-card warn" data-deposit-warning>
+      <div style="font-size:13px;font-weight:700;">${esc(w.message)}</div>
+      <div style="font-size:12.5px;margin-top:2px;">${esc(w.advice)}</div>
+    </div>
+  `).join('');
+
+  const monthCloseHTML = fin.monthClosePrompt
+    ? `<div class="info-card" data-month-close-prompt>
+         <div class="week-row" style="align-items:center;">
+           <div style="min-width:0;">
+             <div style="font-size:13px;font-weight:700;">Залишок за ${esc(fin.monthClosePrompt.fromLabel)}: ${esc(formatEuroCents(fin.monthClosePrompt.amountCents))}</div>
+             <div style="font-size:12px;color:var(--oat-muted);">
+               ${fin.monthClosePrompt.toDepositCents > 0 ? `У Депозит ${esc(formatEuroCents(fin.monthClosePrompt.toDepositCents))}` : ''}${fin.monthClosePrompt.toDepositCents > 0 && fin.monthClosePrompt.toTravelCents > 0 ? ' · ' : ''}${fin.monthClosePrompt.toTravelCents > 0 ? `у Подорож ${esc(formatEuroCents(fin.monthClosePrompt.toTravelCents))}` : ''}
+             </div>
+           </div>
+           <button type="button" class="btn btn-primary btn-sm tactile" style="white-space:nowrap;"
+             data-action="accept-month-close"
+             data-from-month="${esc(fin.monthClosePrompt.fromMonth)}"
+             data-to-deposit="${fin.monthClosePrompt.toDepositCents}"
+             data-to-travel="${fin.monthClosePrompt.toTravelCents}">Перенести</button>
+         </div>
+       </div>`
+    : '';
+
+  const foodCoverHTML = fin.foodCoverPrompt
+    ? `<div class="info-card warn" data-food-cover-prompt>
+         <div class="week-row" style="align-items:center;">
+           <div style="min-width:0;">
+             <div style="font-size:13px;font-weight:700;">Їжа в мінусі: ${esc(formatEuroCents(fin.foodCoverPrompt.deficitCents))}</div>
+             <div style="font-size:12px;">Перекрити з «Лишається» (${esc(formatEuroCents(fin.foodCoverPrompt.canCoverCents))})?</div>
+           </div>
+           <button type="button" class="bill-pay-btn tactile"
+             data-action="cover-food-deficit"
+             data-amount="${fin.foodCoverPrompt.canCoverCents}">Перекрити</button>
+         </div>
+       </div>`
+    : '';
+
+  const finishedDebtsHTML = (fin.finishedDebtsPrompts || []).map((fd) => `
+    <div class="info-card">
+      <div style="font-size:13px;font-weight:700;">Борг «${esc(fd.name)}» закрито ✓</div>
+      <div style="font-size:12px;color:var(--oat-muted);margin-top:2px;" class="tabular">
+        Вивільнено ${esc(formatEuroCents(fd.freedCents))}/міс · типово: Депозит, потім Подорож.
+      </div>
+    </div>
+  `).join('');
+
+  const reconcileHTML = fin.needsReconciliation
+    ? `<div class="info-card" data-reconcile-prompt>
+         <div class="week-row" style="align-items:center;">
+           <div>
+             <div style="font-size:13px;font-weight:700;">Звірка з банком</div>
+             <div style="font-size:12px;color:var(--oat-muted);">Раз на місяць перевірте реальний залишок на рахунках.</div>
+           </div>
+           <button type="button" class="btn btn-sand btn-sm tactile" data-action="open-reconcile-modal">Звірити</button>
+         </div>
+       </div>`
+    : '';
+
   const warningsHTML = fin.annualWarnings.map((w) => `
     <div class="info-card warn">
       <div style="font-size:13px;font-weight:700;">Попередження: ${esc(w.name)} (${esc(w.dueLabel)})</div>
@@ -738,9 +881,7 @@ function renderHomeView(fin) {
     </div>
   `).join('');
 
-  const travelHint = fin.travelExcessCents > 0
-    ? `<div class="sub-stat tabular">Понад запас 1 000 € накопичено на подорож: <b>${esc(formatEuroCents(fin.travelExcessCents))}</b></div>`
-    : '';
+  const periodEndShort = `${Number(fin.pace.periodEndDate.slice(8, 10))} ${formatShortMonthGenitive(fin.pace.periodEndDate.slice(0, 7))}`;
 
   const futureHint = fin.futureIncomeCents > 0
     ? `<div class="info-card">
@@ -765,11 +906,12 @@ function renderHomeView(fin) {
         <div class="hero-aura status-${fin.pace.status}"></div>
 
         <svg id="flow-svg" class="flow-svg" viewBox="0 0 375 278" fill="none" aria-hidden="true">
-          <path class="flow-path" d="M187 96 C187 160, 74 196, 62 278" stroke="#56708A" stroke-width="2.1" stroke-linecap="round"/>
-          <path class="flow-path" d="M187 96 C187 164, 130 202, 122 278" stroke="#4B8B6B" stroke-width="2.1" stroke-linecap="round" style="animation-delay:60ms"/>
-          <path class="flow-path" d="M187 96 C187 170, 187 208, 187 278" stroke="#C78338" stroke-width="2.2" stroke-linecap="round" style="animation-delay:120ms"/>
-          <path class="flow-path" d="M187 96 C187 164, 244 202, 252 278" stroke="#7F687E" stroke-width="2.1" stroke-linecap="round" style="animation-delay:180ms"/>
-          <path class="flow-path" d="M187 96 C187 160, 300 196, 312 278" stroke="#52DB9D" stroke-width="2.2" stroke-linecap="round" style="animation-delay:240ms"/>
+          <path class="flow-path" d="M187 96 C187 160, 56 196, 44 278" stroke="#56708A" stroke-width="2.1" stroke-linecap="round"/>
+          <path class="flow-path" d="M187 96 C187 164, 110 202, 102 278" stroke="#4B8B6B" stroke-width="2.1" stroke-linecap="round" style="animation-delay:50ms"/>
+          <path class="flow-path" d="M187 96 C187 170, 162 208, 158 278" stroke="#C78338" stroke-width="2.1" stroke-linecap="round" style="animation-delay:100ms"/>
+          <path class="flow-path" d="M187 96 C187 170, 214 208, 218 278" stroke="#7F687E" stroke-width="2.1" stroke-linecap="round" style="animation-delay:150ms"/>
+          <path class="flow-path" d="M187 96 C187 164, 266 202, 274 278" stroke="#2F7068" stroke-width="2.1" stroke-linecap="round" style="animation-delay:200ms"/>
+          <path class="flow-path" d="M187 96 C187 160, 320 196, 332 278" stroke="#4E6E91" stroke-width="2.1" stroke-linecap="round" style="animation-delay:250ms"/>
         </svg>
 
         ${renderTopHeader(fin)}
@@ -779,7 +921,7 @@ function renderHomeView(fin) {
         <div class="dial-wrap" id="dial-wrap">
           ${buildRadialDialSVG(fin.dial.litTicks, fin.pace.status, 48)}
           <div class="dial-center">
-            <div class="hero-eyebrow">Лишається на місяць</div>
+            <div class="hero-eyebrow">${esc(heroEyebrow)}</div>
             <div class="hero-number status-${fin.pace.status} tabular" id="hero-balance-value" data-dial-lit="${fin.dial.litTicks}" data-dial-pct="${fin.dial.pct}">
               <span class="hero-int" style="${heroIntSizeStyle}">${esc(parts.sign + parts.wholeStr)}</span><span class="hero-dec">${esc(parts.decStr)}</span>
             </div>
@@ -807,15 +949,25 @@ function renderHomeView(fin) {
     </section>
 
     <section class="below-fold">
+      ${invariantErrorHTML}
+      ${unallocatedHTML}
+      ${advanceHTML}
+      ${salaryAlertHTML}
+      ${depositLoanHTML}
+      ${depositWarningsHTML}
+      ${monthCloseHTML}
+      ${foodCoverHTML}
+      ${finishedDebtsHTML}
+      ${reconcileHTML}
+
       <div class="info-card">
         <div class="week-row">
           <span class="week-label">На цей тиждень</span>
           <span class="week-val tabular">${esc(formatEuroCents(fin.pace.perWeekCents))}</span>
         </div>
         <div class="sub-stat tabular">
-          До кінця місяця лишилось днів: ${fin.pace.daysLeft} · Циферблат: ${fin.dial.pct}% (${fin.dial.litTicks}/48)
+          До ${esc(periodEndShort)} лишилось днів: ${fin.pace.daysLeft} · Циферблат: ${fin.dial.pct}% (${fin.dial.litTicks}/48)
         </div>
-        ${travelHint}
       </div>
 
       ${warningsHTML}
@@ -895,16 +1047,19 @@ function renderHistoryView(fin) {
     if (ui.historyFilter === 'expense' && tx.kind !== 'expense') continue;
     if (ui.historyFilter === 'income' && tx.kind !== 'income') continue;
     if (ui.historyFilter === 'unplanned' && !tx.is_unplanned) continue;
+    const normEnv = tx.envelope_key ? normalizeEnvelopeKey(tx.envelope_key) : '';
     if (
       !['all', 'expense', 'income', 'unplanned'].includes(ui.historyFilter) &&
-      tx.envelope_key !== ui.historyFilter
+      normEnv !== normalizeEnvelopeKey(ui.historyFilter)
     ) continue;
 
     const whoName = memMap.get(tx.who_user_id) || '';
     const isFutureIncome = tx.kind === 'income' && String(tx.entry_date) > fin.today;
+    const isAdvance = isAdvanceIncomeTx(tx);
+    const isReconciliation = Boolean(tx.is_reconciliation);
     const envLabel = tx.kind === 'income'
-      ? (isFutureIncome ? 'Запланований дохід' : 'Дохід (розподілено)')
-      : getShortEnvelopeLabel(tx.envelope_key || 'remaining');
+      ? (isFutureIncome ? 'Запланований дохід' : isAdvance ? 'Аванс (розподілено)' : 'Дохід (розподілено)')
+      : getShortEnvelopeLabel(normEnv || 'remaining');
     const title = tx.note || (tx.kind === 'income' ? 'Дохід' : envLabel);
 
     if (ui.historyQuery) {
@@ -925,6 +1080,8 @@ function renderHistoryView(fin) {
       isUnplanned: Boolean(tx.is_unplanned),
       isUrgent: Boolean(tx.unplanned_urgent),
       isFutureIncome,
+      isAdvance,
+      isReconciliation,
       amountCents: toCents(tx.amount)
     });
   }
@@ -939,6 +1096,10 @@ function renderHistoryView(fin) {
     ['food', 'Їжа'],
     ['fuel', 'Пальне'],
     ['remaining', 'Лишається'],
+    ['deposit', 'Депозит'],
+    ['travel', 'Подорож'],
+    ['fixed', 'Фіксовані'],
+    ['annual', 'Річні'],
     [fin.activePersonalKey, 'Собі']
   ];
 
@@ -967,6 +1128,8 @@ function renderHistoryView(fin) {
                     <div class="item-meta">
                       ${esc(formatHumanDate(r.date))} · ${esc(r.envLabel)}${r.whoName ? ` · ${esc(r.whoName)}` : ''}
                       ${r.isUnplanned ? ` <span class="badge unplanned">${r.isUrgent ? 'Незаплановане · терміново' : 'Незаплановане'}</span>` : ''}
+                      ${r.isAdvance ? ' <span class="badge">Аванс</span>' : ''}
+                      ${r.isReconciliation ? ' <span class="badge">Звірка</span>' : ''}
                       ${r.isFutureIncome ? ' <span class="badge">Ще не діє</span>' : ''}
                     </div>
                   </div>
@@ -1163,23 +1326,43 @@ function renderSettingsView(fin) {
                 <input name="fuelCents" class="input tabular" type="text" inputmode="decimal" value="${fromCents(r.vladPlanBeforeSwitch.fuelCents)}" />
               </div>
               <div class="field">
-                <label>Запас після переходу (€)</label>
-                <input name="reserveFrom" class="input tabular" type="text" inputmode="decimal" value="${fromCents(r.vladPlanFromSwitch.reserveCents)}" />
+                <label>Депозит після переходу (€)</label>
+                <input name="depositFrom" class="input tabular" type="text" inputmode="decimal" value="${fromCents(r.vladPlanFromSwitch.depositCents)}" />
               </div>
             </div>
             <div class="two-col">
               <div class="field">
-                <label>Ціль «Запас» (€)</label>
-                <input name="reserveGoal" class="input tabular" type="text" inputmode="decimal" value="${fromCents(r.reserveGoalCents)}" />
+                <label>Ціль «Депозит» (€)</label>
+                <input name="depositGoal" class="input tabular" type="text" inputmode="decimal" value="${fromCents(r.depositGoalCents)}" />
               </div>
+              <div class="field">
+                <label>Кап «Лишається» (€)</label>
+                <input name="remainingCap" class="input tabular" type="text" inputmode="decimal" value="${fromCents(r.remainingCapCents)}" />
+              </div>
+            </div>
+            <div class="two-col">
               <div class="field">
                 <label>Поріг «Незаплановане» (€)</label>
                 <input name="unplannedLimit" class="input tabular" type="text" inputmode="decimal" value="${fromCents(r.unplannedLimitCents)}" />
               </div>
+              <div class="field">
+                <label>Фіксовані за замовч. (€)</label>
+                <input name="fixedDefault" class="input tabular" type="text" inputmode="decimal" value="${fromCents(r.vladPlanBeforeSwitch.fixedCents)}" />
+              </div>
+            </div>
+            <div class="two-col">
+              <div class="field">
+                <label>Аванс із дня (1–28)</label>
+                <input name="advanceFromDay" class="input tabular" type="number" min="1" max="28" value="${r.advanceFromDay}" />
+              </div>
+              <div class="field">
+                <label>Зарплата до дня</label>
+                <input name="salaryDueByDay" class="input tabular" type="number" min="1" max="28" value="${r.salaryDueByDay}" />
+              </div>
             </div>
             <div class="field">
-              <label>Фіксовані платежі за замовчуванням (€)</label>
-              <input name="fixedDefault" class="input tabular" type="text" inputmode="decimal" value="${fromCents(r.vladPlanBeforeSwitch.fixedCents)}" />
+              <label>«На день» до числа наступного міс.</label>
+              <input name="dailyCountUntilDay" class="input tabular" type="number" min="1" max="28" value="${r.dailyCountUntilDay}" />
             </div>
             <button type="submit" class="btn btn-primary btn-block">Зберегти правила</button>
           </form>
@@ -1245,7 +1428,7 @@ function renderSettingsView(fin) {
             ${backend.mode === 'cloud'
               ? `<button type="button" class="btn btn-sand btn-sm btn-block" data-action="open-password-modal">Змінити пароль входу</button>`
               : ''}
-            <button type="button" class="btn btn-sand btn-sm btn-block" data-action="force-app-update">Оновити версію (v11)</button>
+            <button type="button" class="btn btn-sand btn-sm btn-block" data-action="force-app-update">Оновити версію (v12)</button>
           </div>
         </div>
 
@@ -1327,42 +1510,73 @@ function openConfirmDeleteModal(message, onConfirm) {
 function openIncomeModal() {
   const me = getCurrentMember();
   const initialRole = (me?.income_role === 'partner' || Number(me?.slot) === 2) ? 'partner' : 'primary';
+  const rules0 = normalizeBudgetRules(ui.data.settings?.budget_rules);
   let role = initialRole;
   let amountRaw = '';
   let entryDate = todayISO();
+  let billingMonth = suggestBillingMonthForIncome(entryDate, rules0) || ui.selectedMonth;
+  let billingMonthTouched = false;
+  let depositOverrideCents = null;
   let note = '';
+  const reqId = createRequestId();
 
-  const renderIncomeSheet = () => {
-    const billingMonth = getMonthKey(entryDate) || ui.selectedMonth;
-    const fin = computeFinancialState(ui.data, billingMonth, todayISO(), me?.user_id);
-    const amountCents = toCents(amountRaw);
-    const preview = previewIncomeDistribution({
-      amountCents,
+  const computeIncomePreview = (cents, bm) => {
+    const f = computeFinancialState(ui.data, bm, todayISO(), me?.user_id);
+    const owedThisMonth = role === 'primary' ? (f.depositLoans.byMonth[bm] || 0) : 0;
+    const effectiveDepositCents = Math.max(0, f.depositBalanceCents) + owedThisMonth;
+    const pv = previewIncomeDistribution({
+      amountCents: cents,
       role,
-      monthKey: billingMonth,
-      alreadyAllocatedMonth: fin.alreadyAllocatedViewMonth,
-      rules: fin.rules,
-      activeFixedTotalCents: fin.activeFixedTotalCents > 0 ? fin.activeFixedTotalCents : null
+      monthKey: bm,
+      alreadyAllocatedMonth: f.alreadyAllocatedViewMonth,
+      currentFuelBalanceCents: f.fuelCarriedBeforeViewCents,
+      currentDepositBalanceCents: effectiveDepositCents,
+      carryoverFoodDeficitCents: f.foodBalanceCents < 0 ? Math.abs(f.foodBalanceCents) : 0,
+      depositOverrideCents,
+      rules: f.rules,
+      activeFixedTotalCents: f.activeFixedTotalCents > 0 ? f.activeFixedTotalCents : null
     });
-    const isFuture = entryDate > todayISO();
+    const fixedAlloc = pv.allocations.find((a) => a.envelopeKey === 'fixed');
+    const autoRepayCents = owedThisMonth > 0 && fixedAlloc ? Math.min(fixedAlloc.amountCents, owedThisMonth) : 0;
+    return { fin: f, pv, autoRepayCents };
+  };
 
-    const rowsHTML = amountCents > 0
-      ? preview.allocations.map((a, idx) => `
-          <div class="dist-row tabular ${idx === preview.allocations.length - 1 ? 'highlight' : ''}">
+  const renderPreviewInner = (cents, bm) => {
+    const { pv, autoRepayCents } = computeIncomePreview(cents, bm);
+    const rowsHTML = cents > 0
+      ? pv.allocations.map((a, idx) => `
+          <div class="dist-row tabular ${idx === pv.allocations.length - 1 ? 'highlight' : ''}">
             <span>${esc(a.label)}${a.amountCents === 0 && a.alreadyFilledCents > 0 ? ' (заповнено)' : ''}</span>
             <span>${a.amountCents > 0 ? formatEuroCents(a.amountCents, { showPlus: true }) : '0 €'}</span>
           </div>
         `).join('')
       : `<div class="sub-stat">Введіть суму, щоб побачити розподіл по конвертах.</div>`;
 
-    const shortfallsHTML = preview.shortfalls.length > 0
+    const repayHTML = autoRepayCents > 0
+      ? `<div class="info-card" style="margin-top:8px;padding:9px 12px;font-size:12.5px;" data-auto-repay-note>
+           З «Фіксованих» автоматично повернеться в Депозит: <b class="tabular">${esc(formatEuroCents(autoRepayCents))}</b>
+         </div>`
+      : '';
+
+    const shortfallsHTML = pv.shortfalls.length > 0
       ? `<div class="info-card warn" style="margin-top:10px;padding:10px 12px;">
            <div style="font-size:12.5px;font-weight:700;margin-bottom:4px;">Не вистачає на цей місяць:</div>
-           ${preview.shortfalls.map((s) => `
+           ${pv.shortfalls.map((s) => `
              <div style="font-size:12.5px;" class="tabular">• ${esc(s.label)}: бракує ${esc(formatEuroCents(s.missingCents))}</div>
            `).join('')}
          </div>`
       : '';
+
+    return { pv, rowsHTML, repayHTML, shortfallsHTML };
+  };
+
+  const renderIncomeSheet = () => {
+    const amountCents = toCents(amountRaw);
+    const { pv, rowsHTML, repayHTML, shortfallsHTML } = renderPreviewInner(amountCents, billingMonth);
+    const isFuture = entryDate > todayISO();
+    const isAdvance = Boolean(entryDate && billingMonth && getMonthKey(entryDate) < billingMonth);
+    const showExcessEditor = role === 'primary' && pv.hasExcessOverRemainingCap && pv.excessCents > 0;
+    const depChoiceCents = pv.excessDepositCents;
 
     openModal(`
       <div class="modal-head">
@@ -1386,16 +1600,45 @@ function openIncomeModal() {
           <input id="inc-date" class="input tabular" type="date" value="${esc(entryDate)}" />
         </div>
         <div class="field">
-          <label for="inc-note">Нотатка</label>
-          <input id="inc-note" class="input" type="text" placeholder="Зарплата" value="${esc(note)}" />
+          <label for="inc-month">За який місяць</label>
+          <input id="inc-month" class="input tabular" type="month" value="${esc(billingMonth)}" />
         </div>
       </div>
 
-      ${isFuture ? `<div class="info-card" style="padding:9px 12px;font-size:12.5px;margin-bottom:10px;">Майбутній дохід не вплине на залишки до ${esc(formatHumanDate(entryDate))}.</div>` : ''}
+      <div class="field">
+        <label for="inc-note">Нотатка</label>
+        <input id="inc-note" class="input" type="text" placeholder="${isAdvance ? 'Аванс' : 'Зарплата'}" value="${esc(note)}" />
+      </div>
+
+      ${isAdvance ? `<div class="info-card" style="padding:9px 12px;font-size:12.5px;margin-bottom:10px;" data-advance-badge>Аванс на ${esc(formatMonthAccusative(billingMonth))} — не починає новий бюджетний місяць.</div>` : ''}
+      ${isFuture ? `<div class="info-card" style="padding:9px 12px;font-size:12.5px;margin-bottom:10px;">Майбутній дохід не вплине на залишки до ${esc(formatHumanDate(entryDate).replace(/\.$/, ''))}.</div>` : ''}
 
       <div style="margin:6px 0 12px;">
         <div class="sheet-title" style="margin-bottom:4px;">Розподіл по черзі (${esc(formatMonthTitle(billingMonth))})</div>
         <div id="inc-preview-rows">${rowsHTML}</div>
+        <div id="inc-auto-repay">${repayHTML}</div>
+        <div id="inc-excess-box">
+          ${showExcessEditor ? `
+            <div class="info-card" style="margin-top:10px;padding:10px 12px;">
+              <div style="font-size:12.5px;font-weight:700;margin-bottom:6px;">
+                Понад 300 €: <span class="tabular">${esc(formatEuroCents(pv.excessCents))}</span> (можна змінити)
+              </div>
+              <div class="two-col" style="align-items:center;margin-bottom:6px;">
+                <div class="field" style="margin:0;">
+                  <label for="inc-dep-override">У Депозит (€)</label>
+                  <input id="inc-dep-override" class="input tabular" type="text" inputmode="decimal" value="${esc(String(fromCents(depChoiceCents)).replace('.', ','))}" />
+                </div>
+                <div class="sub-stat tabular" style="margin:14px 0 0;">
+                  У Подорож: <b id="inc-travel-readout">${esc(formatEuroCents(pv.excessTravelCents))}</b>
+                </div>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button type="button" class="btn btn-sand btn-sm" data-excess-preset="auto">Авто (Депозит до цілі)</button>
+                <button type="button" class="btn btn-sand btn-sm" data-excess-preset="travel">Усе в Подорож</button>
+              </div>
+            </div>
+          ` : ''}
+        </div>
         <div id="inc-shortfalls">${shortfallsHTML}</div>
       </div>
 
@@ -1407,110 +1650,131 @@ function openIncomeModal() {
     const syncInputs = () => {
       const a = document.getElementById('inc-amt');
       const d = document.getElementById('inc-date');
+      const m = document.getElementById('inc-month');
       const n = document.getElementById('inc-note');
       if (a) amountRaw = a.value;
       if (d && d.value) entryDate = d.value;
+      if (m && m.value) billingMonth = m.value;
       if (n) note = n.value;
     };
 
-    const updateLivePreview = () => {
-      syncInputs();
-      const bm = getMonthKey(entryDate) || ui.selectedMonth;
-      const f = computeFinancialState(ui.data, bm, todayISO(), me?.user_id);
-      const cents = toCents(amountRaw);
-      const pv = previewIncomeDistribution({
-        amountCents: cents,
-        role,
-        monthKey: bm,
-        alreadyAllocatedMonth: f.alreadyAllocatedViewMonth,
-        rules: f.rules,
-        activeFixedTotalCents: f.activeFixedTotalCents > 0 ? f.activeFixedTotalCents : null
+    const bindExcessControls = () => {
+      document.getElementById('inc-dep-override')?.addEventListener('input', (ev) => {
+        const centsNow = toCents(amountRaw);
+        const { pv: pv0 } = computeIncomePreview(centsNow, billingMonth);
+        depositOverrideCents = Math.min(pv0.excessCents, Math.max(0, toCents(ev.target.value)));
+        const { pv: pv1, rowsHTML: rHtml, repayHTML: rpHtml } = renderPreviewInner(centsNow, billingMonth);
+        const pr = document.getElementById('inc-preview-rows');
+        const rp = document.getElementById('inc-auto-repay');
+        const tr = document.getElementById('inc-travel-readout');
+        if (pr) pr.innerHTML = rHtml;
+        if (rp) rp.innerHTML = rpHtml;
+        if (tr) tr.textContent = formatEuroCents(pv1.excessTravelCents);
       });
+      document.querySelectorAll('[data-excess-preset]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          syncInputs();
+          depositOverrideCents = btn.dataset.excessPreset === 'travel' ? 0 : null;
+          renderIncomeSheet();
+        });
+      });
+    };
+
+    const updateLivePreview = () => {
+      const prevExcess = Boolean(document.getElementById('inc-dep-override'));
+      syncInputs();
+      depositOverrideCents = null;
+      const cents = toCents(amountRaw);
+      const { pv: pvNow, rowsHTML: rHtml, repayHTML: rpHtml, shortfallsHTML: shHtml } = renderPreviewInner(cents, billingMonth);
+      const needExcess = role === 'primary' && pvNow.hasExcessOverRemainingCap && pvNow.excessCents > 0;
+      if (prevExcess !== needExcess) {
+        renderIncomeSheet();
+        const el = document.getElementById('inc-amt');
+        el?.focus();
+        return;
+      }
       const pr = document.getElementById('inc-preview-rows');
+      const rp = document.getElementById('inc-auto-repay');
       const sh = document.getElementById('inc-shortfalls');
       const btn = document.getElementById('btn-confirm-income');
-      if (pr) {
-        pr.innerHTML = cents > 0
-          ? pv.allocations.map((a, idx) => `
-              <div class="dist-row tabular ${idx === pv.allocations.length - 1 ? 'highlight' : ''}">
-                <span>${esc(a.label)}${a.amountCents === 0 && a.alreadyFilledCents > 0 ? ' (заповнено)' : ''}</span>
-                <span>${a.amountCents > 0 ? formatEuroCents(a.amountCents, { showPlus: true }) : '0 €'}</span>
-              </div>
-            `).join('')
-          : `<div class="sub-stat">Введіть суму, щоб побачити розподіл по конвертах.</div>`;
-      }
-      if (sh) {
-        sh.innerHTML = pv.shortfalls.length > 0
-          ? `<div class="info-card warn" style="margin-top:10px;padding:10px 12px;">
-               <div style="font-size:12.5px;font-weight:700;margin-bottom:4px;">Не вистачає на цей місяць:</div>
-               ${pv.shortfalls.map((s) => `<div style="font-size:12.5px;" class="tabular">• ${esc(s.label)}: бракує ${esc(formatEuroCents(s.missingCents))}</div>`).join('')}
-             </div>`
-          : '';
-      }
+      if (pr) pr.innerHTML = rHtml;
+      if (rp) rp.innerHTML = rpHtml;
+      if (sh) sh.innerHTML = shHtml;
       if (btn) btn.disabled = !(cents > 0);
     };
 
     document.getElementById('inc-amt')?.addEventListener('input', updateLivePreview);
     document.getElementById('inc-date')?.addEventListener('change', () => {
       syncInputs();
+      if (!billingMonthTouched) {
+        billingMonth = suggestBillingMonthForIncome(entryDate, rules0) || getMonthKey(entryDate);
+        depositOverrideCents = null;
+      }
+      renderIncomeSheet();
+    });
+    document.getElementById('inc-month')?.addEventListener('change', () => {
+      syncInputs();
+      billingMonthTouched = true;
+      depositOverrideCents = null;
       renderIncomeSheet();
     });
     document.querySelectorAll('[data-inc-role]').forEach((b) => {
       b.addEventListener('click', () => {
         syncInputs();
         role = b.dataset.incRole;
+        depositOverrideCents = null;
         renderIncomeSheet();
       });
     });
 
-    document.getElementById('btn-confirm-income')?.addEventListener('click', async () => {
-      syncInputs();
-      const cents = toCents(amountRaw);
-      if (!(cents > 0)) return;
-      const bm = getMonthKey(entryDate) || ui.selectedMonth;
-      const f = computeFinancialState(ui.data, bm, todayISO(), me?.user_id);
-      const pv = previewIncomeDistribution({
-        amountCents: cents,
-        role,
-        monthKey: bm,
-        alreadyAllocatedMonth: f.alreadyAllocatedViewMonth,
-        rules: f.rules,
-        activeFixedTotalCents: f.activeFixedTotalCents > 0 ? f.activeFixedTotalCents : null
-      });
-      const whoMember = (ui.data.members || []).find((m) =>
-        role === 'partner' ? (m.income_role === 'partner' || Number(m.slot) === 2) : (m.income_role === 'primary' || Number(m.slot) === 1)
-      ) || me;
+    bindExcessControls();
 
-      try {
-        await backend.createIncomeWithAllocations({
-          amountCents: cents,
-          whoUserId: whoMember?.user_id || null,
-          entryDate,
-          billingMonth: bm,
-          note: note.trim() || 'Дохід',
-          allocations: pv.allocations
-        });
+    document.getElementById('btn-confirm-income')?.addEventListener('click', async (ev) => {
+      const btn = ev.currentTarget;
+      await withSubmitLock('income', btn, async () => {
+        syncInputs();
+        const cents = toCents(amountRaw);
+        if (!(cents > 0)) return;
+        const { pv: pvFinal } = computeIncomePreview(cents, billingMonth);
+        const whoMember = (ui.data.members || []).find((m) =>
+          role === 'partner' ? (m.income_role === 'partner' || Number(m.slot) === 2) : (m.income_role === 'primary' || Number(m.slot) === 1)
+        ) || me;
+        const isAdv = Boolean(entryDate && billingMonth && getMonthKey(entryDate) < billingMonth);
 
-        const chipsByKey = {};
-        for (const a of pv.allocations) {
-          if (a.amountCents > 0) chipsByKey[a.envelopeKey] = a.amountCents;
-        }
-        const whoLabel = getMemberNameByRole(role);
-        ui.selectedMonth = bm;
-        ui.activeTab = 'home';
-        if (entryDate <= todayISO()) {
-          ui.pendingCascade = {
-            label: `${formatEuroCents(cents, { showPlus: true })} · ${whoLabel}`,
+        try {
+          await backend.createIncomeWithAllocations({
             amountCents: cents,
-            chipsByKey
-          };
+            whoUserId: whoMember?.user_id || null,
+            entryDate,
+            billingMonth,
+            note: note.trim() || (isAdv ? 'Аванс' : 'Дохід'),
+            allocations: pvFinal.allocations,
+            existingTransfers: ui.data.envelopeTransfers || [],
+            clientRequestId: reqId
+          });
+
+          const chipsByKey = {};
+          for (const a of pvFinal.allocations) {
+            if (a.amountCents > 0) chipsByKey[a.envelopeKey] = a.amountCents;
+          }
+          const whoLabel = getMemberNameByRole(role);
+          ui.selectedMonth = isAdv ? getMonthKey(entryDate) : billingMonth;
+          ui.activeTab = 'home';
+          if (entryDate <= todayISO() && !isAdv) {
+            ui.pendingCascade = {
+              label: `${formatEuroCents(cents, { showPlus: true })} · ${whoLabel}`,
+              amountCents: cents,
+              chipsByKey
+            };
+          }
+          closeModal();
+          await syncData({ silent: true });
+          if (entryDate > todayISO()) showToast('Заплановано на дату надходження');
+          else if (isAdv) showToast(`Записано як аванс на ${formatMonthAccusative(billingMonth)} ✓`);
+        } catch (err) {
+          showToast(err.message || 'Помилка збереження');
         }
-        closeModal();
-        await syncData({ silent: true });
-        if (entryDate > todayISO()) showToast('Заплановано на дату надходження');
-      } catch (err) {
-        showToast(err.message || 'Помилка збереження');
-      }
+      });
     });
   };
 
@@ -1519,24 +1783,34 @@ function openIncomeModal() {
 }
 
 // --- ШТОРКА 2: «ВИТРАТА ДОТИКАМИ» (без вибраного конверта не зберігати!) ---
-function openExpenseModal(existingTx = null) {
+function openExpenseModal(existingTx = null, prefill = null) {
   const me = getCurrentMember();
   const activePersonalKey = getActivePersonalKey();
   const choices = getExpenseEnvelopeChoices(activePersonalKey);
   const rules = normalizeBudgetRules(ui.data.settings?.budget_rules);
+  const reqId = createRequestId();
 
-  let amountRaw = existingTx ? String(fromCents(toCents(existingTx.amount))).replace('.', ',') : '';
-  let selectedEnv = existingTx ? (existingTx.envelope_key || '') : '';
-  let note = existingTx?.note || '';
+  let amountRaw = existingTx
+    ? String(fromCents(toCents(existingTx.amount))).replace('.', ',')
+    : (prefill?.amountCents ? String(fromCents(prefill.amountCents)).replace('.', ',') : '');
+  let selectedEnv = existingTx
+    ? normalizeEnvelopeKey(existingTx.envelope_key || '')
+    : (prefill?.envelopeKey ? normalizeEnvelopeKey(prefill.envelopeKey) : '');
+  let note = existingTx?.note ?? (prefill?.note || '');
   let entryDate = existingTx?.entry_date || todayISO();
   let isUnplanned = Boolean(existingTx?.is_unplanned);
   let unplannedUrgent = Boolean(existingTx?.unplanned_urgent);
   let urgentChoiceMade = !existingTx || !isUnplanned || toCents(existingTx.amount) <= rules.unplannedLimitCents;
+  let depositNonUrgentConfirmed = Boolean(existingTx && selectedEnv === 'deposit');
 
   const renderExpenseSheet = () => {
     const cents = toCents(amountRaw);
+    const bmPreview = existingTx
+      ? (existingTx.billing_month || getMonthKey(existingTx.entry_date))
+      : (suggestBillingMonthForExpense(entryDate, ui.data.transactions, rules) || getMonthKey(entryDate));
     const needsUrgentPrompt = isUnplanned && cents > rules.unplannedLimitCents;
-    const canSave = cents > 0 && Boolean(selectedEnv) && (!needsUrgentPrompt || urgentChoiceMade);
+    const needsDepositWarn = selectedEnv === 'deposit' && !(isUnplanned && unplannedUrgent) && !depositNonUrgentConfirmed;
+    const canSave = cents > 0 && Boolean(selectedEnv) && (!needsUrgentPrompt || urgentChoiceMade) && !needsDepositWarn;
 
     openModal(`
       <div class="modal-head">
@@ -1561,6 +1835,16 @@ function openExpenseModal(existingTx = null) {
         </div>
       </div>
 
+      ${needsDepositWarn ? `
+        <div class="urgent-box" data-deposit-nonurgent-warn style="margin-bottom:12px;">
+          <div style="font-weight:700;">Депозит — для термінового або тимчасового. Точно взяти з Депозиту?</div>
+          <div class="urgent-actions">
+            <button type="button" class="btn btn-sm btn-sand" data-dep-warn="remaining">Обрати «Лишається»</button>
+            <button type="button" class="btn btn-sm btn-espresso" data-dep-warn="confirm">Усе одно з Депозиту</button>
+          </div>
+        </div>
+      ` : ''}
+
       <div class="two-col">
         <div class="field">
           <label for="exp-note">Назва (необов'язково)</label>
@@ -1572,6 +1856,10 @@ function openExpenseModal(existingTx = null) {
         </div>
       </div>
 
+      ${bmPreview && bmPreview !== getMonthKey(entryDate)
+        ? `<div class="sub-stat" style="margin:-6px 0 10px;">Бюджетний місяць: ${esc(formatMonthTitle(bmPreview))}</div>`
+        : ''}
+
       <div style="margin-bottom:12px;">
         <button type="button" id="btn-toggle-unplanned" class="btn btn-sm ${isUnplanned ? '' : 'btn-sand'}" style="${isUnplanned ? 'background:var(--warn-bg);border-color:#CFA050;color:var(--warn-text);' : ''}">
           ${isUnplanned ? '✓ Незаплановане' : 'Позначити: Незаплановане'}
@@ -1581,7 +1869,7 @@ function openExpenseModal(existingTx = null) {
           <div class="urgent-box">
             <div style="font-weight:700;">Понад ${esc(formatEuroCents(rules.unplannedLimitCents))}: терміново чи може почекати?</div>
             <div class="urgent-actions">
-              <button type="button" class="btn btn-sm ${unplannedUrgent && urgentChoiceMade ? 'btn-espresso' : 'btn-sand'}" data-urgent-opt="reserve">Терміново: із Запасу</button>
+              <button type="button" class="btn btn-sm ${unplannedUrgent && urgentChoiceMade ? 'btn-espresso' : 'btn-sand'}" data-urgent-opt="deposit">Терміново: із Депозиту</button>
               <button type="button" class="btn btn-sm ${!unplannedUrgent && urgentChoiceMade ? 'btn-espresso' : 'btn-sand'}" data-urgent-opt="remaining">З «Лишається»</button>
               <button type="button" class="btn btn-sm btn-ghost" data-urgent-opt="wait">Може почекати</button>
             </div>
@@ -1609,8 +1897,9 @@ function openExpenseModal(existingTx = null) {
     const refreshSaveBtn = () => {
       const c = toCents(amountRaw);
       const needs = isUnplanned && c > rules.unplannedLimitCents;
+      const dWarn = selectedEnv === 'deposit' && !(isUnplanned && unplannedUrgent) && !depositNonUrgentConfirmed;
       const btn = document.getElementById('btn-save-exp');
-      if (btn) btn.disabled = !(c > 0 && Boolean(selectedEnv) && (!needs || urgentChoiceMade));
+      if (btn) btn.disabled = !(c > 0 && Boolean(selectedEnv) && (!needs || urgentChoiceMade) && !dWarn);
     };
 
     document.getElementById('exp-amt')?.addEventListener('input', () => {
@@ -1627,10 +1916,27 @@ function openExpenseModal(existingTx = null) {
       }
     });
 
+    document.getElementById('exp-date')?.addEventListener('change', () => {
+      sync();
+      renderExpenseSheet();
+    });
+
     document.querySelectorAll('[data-exp-env]').forEach((b) => {
       b.addEventListener('click', () => {
         sync();
+        if (selectedEnv !== b.dataset.expEnv && b.dataset.expEnv === 'deposit') {
+          depositNonUrgentConfirmed = false;
+        }
         selectedEnv = b.dataset.expEnv;
+        renderExpenseSheet();
+      });
+    });
+
+    document.querySelectorAll('[data-dep-warn]').forEach((b) => {
+      b.addEventListener('click', () => {
+        sync();
+        if (b.dataset.depWarn === 'confirm') depositNonUrgentConfirmed = true;
+        else selectedEnv = 'remaining';
         renderExpenseSheet();
       });
     });
@@ -1663,9 +1969,10 @@ function openExpenseModal(existingTx = null) {
           showToast('Відкладено — витрату не записано');
           return;
         }
-        if (opt === 'reserve') {
-          selectedEnv = 'reserve';
+        if (opt === 'deposit') {
+          selectedEnv = 'deposit';
           unplannedUrgent = true;
+          depositNonUrgentConfirmed = true;
         } else {
           selectedEnv = 'remaining';
           unplannedUrgent = false;
@@ -1675,33 +1982,41 @@ function openExpenseModal(existingTx = null) {
       });
     });
 
-    document.getElementById('btn-save-exp')?.addEventListener('click', async () => {
-      sync();
-      const c = toCents(amountRaw);
-      if (!(c > 0) || !selectedEnv) return;
-      try {
-        const payload = {
-          kind: 'expense',
-          amount_cents: c,
-          envelope_key: selectedEnv,
-          who_user_id: existingTx?.who_user_id || me?.user_id || null,
-          entry_date: entryDate,
-          billing_month: getMonthKey(entryDate) || ui.selectedMonth,
-          note: note.trim(),
-          is_unplanned: isUnplanned,
-          unplanned_urgent: isUnplanned && unplannedUrgent
-        };
-        if (existingTx) {
-          await backend.updateTransaction(existingTx.id, payload);
-        } else {
-          await backend.createTransaction(payload);
+    document.getElementById('btn-save-exp')?.addEventListener('click', async (ev) => {
+      const btn = ev.currentTarget;
+      await withSubmitLock('expense', btn, async () => {
+        sync();
+        const c = toCents(amountRaw);
+        if (!(c > 0) || !selectedEnv) return;
+        try {
+          const bm = existingTx
+            ? (existingTx.billing_month || getMonthKey(entryDate))
+            : (suggestBillingMonthForExpense(entryDate, ui.data.transactions, rules) || getMonthKey(entryDate));
+          const payload = {
+            kind: 'expense',
+            amount_cents: c,
+            envelope_key: normalizeEnvelopeKey(selectedEnv),
+            who_user_id: existingTx?.who_user_id || me?.user_id || null,
+            entry_date: entryDate,
+            billing_month: bm,
+            note: note.trim(),
+            is_unplanned: isUnplanned,
+            unplanned_urgent: isUnplanned && unplannedUrgent,
+            is_reconciliation: Boolean(existingTx?.is_reconciliation || prefill?.isReconciliation),
+            client_request_id: existingTx ? null : reqId
+          };
+          if (existingTx) {
+            await backend.updateTransaction(existingTx.id, payload);
+          } else {
+            await backend.createTransaction(payload);
+          }
+          closeModal();
+          await syncData({ silent: true });
+          showToast('Збережено ✓');
+        } catch (err) {
+          showToast(err.message || 'Помилка збереження');
         }
-        closeModal();
-        await syncData({ silent: true });
-        showToast('Збережено ✓');
-      } catch (err) {
-        showToast(err.message || 'Помилка збереження');
-      }
+      });
     });
 
     document.getElementById('btn-del-tx')?.addEventListener('click', () => {
@@ -1728,6 +2043,7 @@ function openVoiceModal({ autoFocus = false } = {}) {
   let draftItems = [];
   let listening = false;
   let micNotice = '';
+  let batchReqId = createRequestId();
 
   const parsePhraseIntoDrafts = () => {
     const clean = phrase.trim();
@@ -1735,9 +2051,12 @@ function openVoiceModal({ autoFocus = false } = {}) {
       draftItems = [];
       return;
     }
+    batchReqId = createRequestId();
     const learned = getLearnedRulesObj();
     draftItems = parseVoiceExpenses(clean, { lang, learnedRules: learned }).map((item, idx) => ({
       ...item,
+      envelopeKey: normalizeEnvelopeKey(item.envelopeKey),
+      suggestedEnvelope: normalizeEnvelopeKey(item.suggestedEnvelope),
       id: idx + 1,
       amountRaw: item.amountCents != null ? String(fromCents(item.amountCents)).replace('.', ',') : '',
       urgentChoiceMade: !item.isUnplanned || (item.amountCents || 0) <= rules.unplannedLimitCents,
@@ -1782,7 +2101,7 @@ function openVoiceModal({ autoFocus = false } = {}) {
                    <div class="urgent-box">
                      <div style="font-weight:700;">Понад ${esc(formatEuroCents(rules.unplannedLimitCents))}: терміново чи може почекати?</div>
                      <div class="urgent-actions">
-                       <button type="button" class="btn btn-sm ${it.unplannedUrgent && it.urgentChoiceMade ? 'btn-espresso' : 'btn-sand'}" data-v-urg="${it.id}" data-val="reserve">Терміново: із Запасу</button>
+                       <button type="button" class="btn btn-sm ${it.unplannedUrgent && it.urgentChoiceMade ? 'btn-espresso' : 'btn-sand'}" data-v-urg="${it.id}" data-val="deposit">Терміново: із Депозиту</button>
                        <button type="button" class="btn btn-sm ${!it.unplannedUrgent && it.urgentChoiceMade ? 'btn-espresso' : 'btn-sand'}" data-v-urg="${it.id}" data-val="remaining">З «Лишається»</button>
                        <button type="button" class="btn btn-sm btn-ghost" data-v-urg="${it.id}" data-val="wait">Відкласти</button>
                      </div>
@@ -1984,8 +2303,8 @@ function openVoiceModal({ autoFocus = false } = {}) {
         } else {
           const it = draftItems.find((x) => x.id === id);
           if (it) {
-            it.envelopeKey = val === 'reserve' ? 'reserve' : 'remaining';
-            it.unplannedUrgent = val === 'reserve';
+            it.envelopeKey = val === 'deposit' ? 'deposit' : 'remaining';
+            it.unplannedUrgent = val === 'deposit';
             it.urgentChoiceMade = true;
           }
         }
@@ -2001,46 +2320,52 @@ function openVoiceModal({ autoFocus = false } = {}) {
       });
     });
 
-    document.getElementById('btn-save-voice-items')?.addEventListener('click', async () => {
-      syncDraftInputs();
-      const toSave = draftItems.filter((it) => toCents(it.amountRaw) > 0 && it.envelopeKey);
-      if (toSave.length === 0) return;
+    document.getElementById('btn-save-voice-items')?.addEventListener('click', async (ev) => {
+      const btn = ev.currentTarget;
+      await withSubmitLock('voice', btn, async () => {
+        syncDraftInputs();
+        const toSave = draftItems.filter((it) => toCents(it.amountRaw) > 0 && it.envelopeKey);
+        if (toSave.length === 0) return;
 
-      try {
-        const dt = todayISO();
-        const bm = ui.selectedMonth;
-        let learnedCount = 0;
+        try {
+          const dt = todayISO();
+          const bm = suggestBillingMonthForExpense(dt, ui.data.transactions, rules) || ui.selectedMonth;
+          let learnedCount = 0;
 
-        for (const it of toSave) {
-          const c = toCents(it.amountRaw);
-          await backend.createTransaction({
-            kind: 'expense',
-            amount_cents: c,
-            envelope_key: it.envelopeKey,
-            who_user_id: me?.user_id || null,
-            entry_date: dt,
-            billing_month: bm,
-            note: (it.title || '').trim(),
-            is_unplanned: Boolean(it.isUnplanned),
-            unplanned_urgent: Boolean(it.isUnplanned && it.unplannedUrgent)
-          });
+          for (let i = 0; i < toSave.length; i += 1) {
+            const it = toSave[i];
+            const c = toCents(it.amountRaw);
+            const envKey = normalizeEnvelopeKey(it.envelopeKey);
+            await backend.createTransaction({
+              kind: 'expense',
+              amount_cents: c,
+              envelope_key: envKey,
+              who_user_id: me?.user_id || null,
+              entry_date: dt,
+              billing_month: bm,
+              note: (it.title || '').trim(),
+              is_unplanned: Boolean(it.isUnplanned),
+              unplanned_urgent: Boolean(it.isUnplanned && it.unplannedUrgent),
+              client_request_id: `${batchReqId}-${i}`
+            });
 
-          // Якщо користувач змінив запропонований конверт — запам'ятовуємо правило!
-          if (it.envelopeKey !== it.suggestedEnvelope) {
-            const kw = extractPrimaryKeyword(it.title);
-            if (kw) {
-              await backend.upsertWordRule(kw, it.envelopeKey);
-              learnedCount += 1;
+            // Якщо користувач змінив запропонований конверт — запам'ятовуємо правило!
+            if (envKey !== normalizeEnvelopeKey(it.suggestedEnvelope)) {
+              const kw = extractPrimaryKeyword(it.title);
+              if (kw) {
+                await backend.upsertWordRule(kw, envKey);
+                learnedCount += 1;
+              }
             }
           }
-        }
 
-        closeModal();
-        await syncData({ silent: true });
-        showToast(learnedCount > 0 ? `Збережено (${toSave.length}) · нове слово запам'ятано` : `Збережено (${toSave.length}) ✓`);
-      } catch (err) {
-        showToast(err.message || 'Помилка збереження');
-      }
+          closeModal();
+          await syncData({ silent: true });
+          showToast(learnedCount > 0 ? `Збережено (${toSave.length}) · нове слово запам'ятано` : `Збережено (${toSave.length}) ✓`);
+        } catch (err) {
+          showToast(err.message || 'Помилка збереження');
+        }
+      });
     });
   };
 
@@ -2326,8 +2651,8 @@ function openPasswordModal() {
   });
 }
 
-// --- ОПЛАТА ПЛАТЕЖУ («Оплатити» → «✓») ---
-async function handlePayBill(kind, id, billingMonth, defaultAmountCents) {
+// --- ОПЛАТА ПЛАТЕЖУ (Розділ 7: сума, дата, опціональна позика з Депозиту) ---
+function openPayBillModal(kind, id, billingMonth, defaultAmountCents) {
   const me = getCurrentMember();
   let item = null;
   let envelopeKey = 'fixed';
@@ -2349,27 +2674,249 @@ async function handlePayBill(kind, id, billingMonth, defaultAmountCents) {
     annualPaymentId = id;
     envelopeKey = 'annual';
   }
-
   if (!item) return;
 
-  try {
-    await backend.createTransaction({
-      kind: 'expense',
-      amount_cents: defaultAmountCents,
-      envelope_key: envelopeKey,
-      who_user_id: me?.user_id || null,
-      entry_date: todayISO(),
-      billing_month: billingMonth || ui.selectedMonth,
-      note: item.name,
-      recurring_payment_id: recurringPaymentId,
-      debt_id: debtId,
-      annual_payment_id: annualPaymentId
+  const bm = billingMonth || ui.selectedMonth;
+  const reqId = createRequestId();
+  let amountRaw = String(fromCents(defaultAmountCents).toFixed(2)).replace('.', ',');
+  let entryDate = todayISO();
+  let borrowChecked = true;
+
+  const getBorrowCalc = (cents) => {
+    const fin = computeFinancialState(ui.data, bm, todayISO(), me?.user_id);
+    if (envelopeKey !== 'fixed') return { shortage: 0, borrowMax: 0, depShort: 0 };
+    const shortage = Math.max(0, cents - Math.max(0, fin.fixedBalanceCents));
+    const depAvail = Math.max(0, fin.depositBalanceCents);
+    const borrowMax = Math.min(shortage, depAvail);
+    return { shortage, borrowMax, depShort: Math.max(0, shortage - depAvail) };
+  };
+
+  const renderPaySheet = () => {
+    const cents = toCents(amountRaw);
+    const { shortage, borrowMax, depShort } = getBorrowCalc(cents);
+    openModal(`
+      <div class="modal-head">
+        <h2 class="modal-title">Оплатити: ${esc(item.name)}</h2>
+        <button type="button" class="btn btn-sand btn-sm" data-action="close-modal">Закрити</button>
+      </div>
+      <div class="sub-stat" style="margin-bottom:10px;">За місяць: ${esc(formatMonthTitle(bm))}</div>
+      <div class="two-col">
+        <div class="field">
+          <label for="pay-bill-amt">Сума (€)</label>
+          <input id="pay-bill-amt" class="input tabular" type="text" inputmode="decimal" value="${esc(amountRaw)}" />
+        </div>
+        <div class="field">
+          <label for="pay-bill-date">Дата оплати</label>
+          <input id="pay-bill-date" class="input tabular" type="date" value="${esc(entryDate)}" />
+        </div>
+      </div>
+      <div id="pay-bill-borrow-wrap">
+        ${borrowMax > 0 ? `
+          <label class="faceid-toggle-row" for="pay-bill-borrow" style="justify-content:flex-start;margin:0 0 12px;">
+            <input id="pay-bill-borrow" type="checkbox" ${borrowChecked ? 'checked' : ''} />
+            <span class="tabular" style="font-size:13px;">Позичити ${esc(formatEuroCents(borrowMax))} з Депозиту (повернеться із зарплатою)</span>
+          </label>
+        ` : ''}
+        ${depShort > 0 ? `
+          <div class="info-card warn" style="padding:9px 12px;margin-bottom:12px;font-size:12.5px;">
+            У «Фіксованих» і Депозиті бракує <b class="tabular">${esc(formatEuroCents(depShort))}</b> (усього не вистачає ${esc(formatEuroCents(shortage))}).
+          </div>
+        ` : ''}
+      </div>
+      <div style="display:flex;gap:8px;">
+        <button type="button" class="btn btn-sand" data-action="close-modal">Скасувати</button>
+        <button type="button" id="btn-confirm-pay-bill" class="btn btn-primary btn-block" ${cents > 0 ? '' : 'disabled'}>Підтвердити</button>
+      </div>
+    `);
+
+    const sync = () => {
+      const a = document.getElementById('pay-bill-amt');
+      const d = document.getElementById('pay-bill-date');
+      const c = document.getElementById('pay-bill-borrow');
+      if (a) amountRaw = a.value;
+      if (d && d.value) entryDate = d.value;
+      if (c) borrowChecked = Boolean(c.checked);
+    };
+
+    document.getElementById('pay-bill-amt')?.addEventListener('input', () => {
+      sync();
+      const centsNow = toCents(amountRaw);
+      const calc = getBorrowCalc(centsNow);
+      const wrap = document.getElementById('pay-bill-borrow-wrap');
+      if (wrap) {
+        wrap.innerHTML = `
+          ${calc.borrowMax > 0 ? `
+            <label class="faceid-toggle-row" for="pay-bill-borrow" style="justify-content:flex-start;margin:0 0 12px;">
+              <input id="pay-bill-borrow" type="checkbox" ${borrowChecked ? 'checked' : ''} />
+              <span class="tabular" style="font-size:13px;">Позичити ${esc(formatEuroCents(calc.borrowMax))} з Депозиту (повернеться із зарплатою)</span>
+            </label>
+          ` : ''}
+          ${calc.depShort > 0 ? `
+            <div class="info-card warn" style="padding:9px 12px;margin-bottom:12px;font-size:12.5px;">
+              У «Фіксованих» і Депозиті бракує <b class="tabular">${esc(formatEuroCents(calc.depShort))}</b> (усього не вистачає ${esc(formatEuroCents(calc.shortage))}).
+            </div>
+          ` : ''}
+        `;
+      }
+      const btn = document.getElementById('btn-confirm-pay-bill');
+      if (btn) btn.disabled = !(centsNow > 0);
     });
-    await syncData({ silent: true });
-    showToast(`${item.name}: ✓`);
-  } catch (err) {
-    showToast(err.message || 'Помилка оплати');
-  }
+
+    document.getElementById('btn-confirm-pay-bill')?.addEventListener('click', async (ev) => {
+      const btn = ev.currentTarget;
+      await withSubmitLock('pay-bill', btn, async () => {
+        sync();
+        const centsNow = toCents(amountRaw);
+        if (!(centsNow > 0)) return;
+        const calc = getBorrowCalc(centsNow);
+        const borrowFromDepositCents = (borrowChecked && calc.borrowMax > 0) ? calc.borrowMax : 0;
+        try {
+          await backend.payBillWithOptionalLoan({
+            amountCents: centsNow,
+            whoUserId: me?.user_id || null,
+            entryDate,
+            billingMonth: bm,
+            note: item.name,
+            envelopeKey,
+            recurringPaymentId,
+            debtId,
+            annualPaymentId,
+            borrowFromDepositCents,
+            clientRequestId: reqId
+          });
+          closeModal();
+          await syncData({ silent: true });
+          showToast(
+            borrowFromDepositCents > 0
+              ? `${item.name}: ✓ (позичено ${formatEuroCents(borrowFromDepositCents)})`
+              : `${item.name}: ✓`
+          );
+        } catch (err) {
+          showToast(err.message || 'Помилка оплати');
+        }
+      });
+    });
+  };
+
+  renderPaySheet();
+  setTimeout(() => document.getElementById('pay-bill-amt')?.focus(), 80);
+}
+
+// --- ЗВІРКА З БАНКОМ (Розділ 8) ---
+function openReconcileModal(fin = null) {
+  const me = getCurrentMember();
+  const f = fin || computeFinancialState(ui.data, ui.selectedMonth, todayISO(), me?.user_id);
+  const reqId = createRequestId();
+  let bankRaw = '';
+
+  const renderRecDiff = (hasValue, bankCents) => {
+    if (!hasValue) return `<div class="sub-stat">Введіть залишок на рахунках, щоб побачити різницю.</div>`;
+    const diff = bankCents - f.accountBalanceCents;
+    if (diff === 0) {
+      return `<div class="info-card" style="padding:10px 12px;margin-bottom:10px;color:var(--ok-text);background:var(--ok-bg);border-color:#9AC9AE;">
+        <b>Усе сходиться до цента ✓</b>
+      </div>`;
+    }
+    if (diff < 0) {
+      return `<div class="info-card warn" style="padding:10px 12px;margin-bottom:10px;">
+        <div style="font-weight:700;" class="tabular">Різниця: −${esc(formatEuroCents(Math.abs(diff)))}</div>
+        <div style="font-size:12px;margin-top:2px;">У банку менше, ніж у записах. Додайте забуту витрату або підтвердьте «Звірка».</div>
+        <button type="button" id="btn-rec-add-expense" class="btn btn-sand btn-sm" style="margin-top:8px;">Додати забуту витрату</button>
+      </div>`;
+    }
+    return `<div class="info-card" style="padding:10px 12px;margin-bottom:10px;">
+      <div style="font-weight:700;" class="tabular">Різниця: ${esc(formatEuroCents(diff, { showPlus: true }))}</div>
+      <div style="font-size:12px;color:var(--oat-muted);margin-top:2px;">У банку більше — запис «Звірка» додасть різницю в «Лишається».</div>
+    </div>`;
+  };
+
+  openModal(`
+    <div class="modal-head">
+      <h2 class="modal-title">Звірка з банком</h2>
+      <button type="button" class="btn btn-sand btn-sm" data-action="close-modal">Закрити</button>
+    </div>
+    <div class="info-card" style="padding:10px 12px;margin-bottom:12px;">
+      <div class="week-row">
+        <span class="week-label">За нашими записами</span>
+        <span class="tabular" style="font-weight:700;font-size:16px;">${esc(formatEuroCents(f.accountBalanceCents))}</span>
+      </div>
+    </div>
+    <div class="field">
+      <label for="rec-bank-amt">Скільки зараз на рахунках (€)?</label>
+      <input id="rec-bank-amt" class="input amount-input-big tabular" type="text" inputmode="decimal" placeholder="0" value="" />
+    </div>
+    <div id="rec-diff-box">${renderRecDiff(false, 0)}</div>
+    <div style="display:flex;gap:8px;margin-top:8px;">
+      <button type="button" class="btn btn-sand" data-action="close-modal">Пізніше</button>
+      <button type="button" id="btn-confirm-reconcile" class="btn btn-primary btn-block" disabled>Підтвердити «Звірка»</button>
+    </div>
+  `);
+
+  const bindForgotExpenseBtn = (bankCents) => {
+    document.getElementById('btn-rec-add-expense')?.addEventListener('click', () => {
+      const diff = Math.abs(bankCents - f.accountBalanceCents);
+      openExpenseModal(null, { amountCents: diff, note: 'Забута витрата', envelopeKey: 'remaining' });
+    });
+  };
+
+  document.getElementById('rec-bank-amt')?.addEventListener('input', (ev) => {
+    bankRaw = ev.target.value;
+    const hasVal = bankRaw.trim() !== '';
+    const bankCents = hasVal ? toCents(bankRaw) : 0;
+    const box = document.getElementById('rec-diff-box');
+    const btn = document.getElementById('btn-confirm-reconcile');
+    if (box) box.innerHTML = renderRecDiff(hasVal, bankCents);
+    if (btn) btn.disabled = !hasVal;
+    if (hasVal && bankCents < f.accountBalanceCents) bindForgotExpenseBtn(bankCents);
+  });
+
+  document.getElementById('btn-confirm-reconcile')?.addEventListener('click', async (ev) => {
+    const btn = ev.currentTarget;
+    await withSubmitLock('reconcile', btn, async () => {
+      if (bankRaw.trim() === '') return;
+      const bankCents = toCents(bankRaw);
+      const diff = bankCents - f.accountBalanceCents;
+      const dt = todayISO();
+      try {
+        if (diff < 0) {
+          await backend.createTransaction({
+            kind: 'expense',
+            amount_cents: Math.abs(diff),
+            envelope_key: 'remaining',
+            who_user_id: me?.user_id || null,
+            entry_date: dt,
+            billing_month: f.viewMonth,
+            note: 'Звірка з банком',
+            is_reconciliation: true,
+            client_request_id: reqId
+          });
+        } else if (diff > 0) {
+          await backend.createIncomeWithAllocations({
+            amountCents: diff,
+            whoUserId: me?.user_id || null,
+            entryDate: dt,
+            billingMonth: f.viewMonth,
+            note: 'Звірка з банком',
+            allocations: [{ envelopeKey: 'remaining', amountCents: diff }],
+            isReconciliation: true,
+            clientRequestId: reqId
+          });
+        }
+        const reconciled_months = {
+          ...(ui.data.settings?.reconciled_months || {}),
+          [f.viewMonth]: { date: dt, bankCents, diffCents: diff }
+        };
+        await backend.updateSettings({ reconciled_months });
+        closeModal();
+        await syncData({ silent: true });
+        showToast('Звірку збережено ✓');
+      } catch (err) {
+        showToast(err.message || 'Помилка звірки');
+      }
+    });
+  });
+
+  setTimeout(() => document.getElementById('rec-bank-amt')?.focus(), 80);
 }
 
 function downloadCSV() {
@@ -2491,8 +3038,13 @@ function bindGlobalEvents() {
         partnerSelfPercent: Math.max(0, Number(fd.get('partnerSelfPercent')) || 15),
         partnerFoodCapCents: toCents(fd.get('partnerFoodCap')),
         switchMonth: String(fd.get('switchMonth') || '2027-04'),
-        reserveGoalCents: toCents(fd.get('reserveGoal')),
+        depositGoalCents: toCents(fd.get('depositGoal')),
+        reserveGoalCents: toCents(fd.get('depositGoal')),
+        remainingCapCents: toCents(fd.get('remainingCap')),
         unplannedLimitCents: toCents(fd.get('unplannedLimit')),
+        advanceFromDay: Math.min(28, Math.max(1, Number(fd.get('advanceFromDay')) || 20)),
+        salaryDueByDay: Math.min(28, Math.max(1, Number(fd.get('salaryDueByDay')) || 6)),
+        dailyCountUntilDay: Math.min(28, Math.max(1, Number(fd.get('dailyCountUntilDay')) || 5)),
         vladPlanBeforeSwitch: {
           ...current.vladPlanBeforeSwitch,
           fixedCents: toCents(fd.get('fixedDefault')),
@@ -2504,7 +3056,8 @@ function bindGlobalEvents() {
           fixedCents: toCents(fd.get('fixedDefault')),
           annualCents: toCents(fd.get('annualFrom')),
           fuelCents: toCents(fd.get('fuelCents')),
-          reserveCents: toCents(fd.get('reserveFrom'))
+          depositCents: toCents(fd.get('depositFrom')),
+          reserveCents: toCents(fd.get('depositFrom'))
         }
       };
       try {
@@ -2569,12 +3122,73 @@ function bindGlobalEvents() {
     } else if (act === 'close-modal') {
       closeModal();
     } else if (act === 'pay-bill') {
-      await handlePayBill(
+      openPayBillModal(
         actEl.dataset.kind,
         Number(actEl.dataset.id),
         actEl.dataset.month,
         Number(actEl.dataset.amtCents)
       );
+    } else if (act === 'accept-month-close') {
+      await withSubmitLock('month-close', actEl, async () => {
+        const fromMonth = actEl.dataset.fromMonth;
+        const toDeposit = Number(actEl.dataset.toDeposit) || 0;
+        const toTravel = Number(actEl.dataset.toTravel) || 0;
+        const dt = todayISO();
+        const reqId = createRequestId();
+        try {
+          if (toDeposit > 0) {
+            await backend.createEnvelopeTransfer({
+              from_envelope: 'remaining',
+              to_envelope: 'deposit',
+              amount_cents: toDeposit,
+              billing_month: fromMonth,
+              entry_date: dt,
+              reason: 'month_close',
+              client_request_id: `${reqId}-dep`,
+              note: `Перенесено в Депозит із ${fromMonth}`
+            });
+          }
+          if (toTravel > 0) {
+            await backend.createEnvelopeTransfer({
+              from_envelope: 'remaining',
+              to_envelope: 'travel',
+              amount_cents: toTravel,
+              billing_month: fromMonth,
+              entry_date: dt,
+              reason: 'month_close',
+              client_request_id: `${reqId}-trv`,
+              note: `Перенесено в Подорож із ${fromMonth}`
+            });
+          }
+          await syncData({ silent: true });
+          showToast('Залишок перенесено ✓');
+        } catch (err) {
+          showToast(err.message || 'Помилка переносу');
+        }
+      });
+    } else if (act === 'cover-food-deficit') {
+      await withSubmitLock('food-cover', actEl, async () => {
+        const amt = Number(actEl.dataset.amount) || 0;
+        if (!(amt > 0)) return;
+        try {
+          await backend.createEnvelopeTransfer({
+            from_envelope: 'remaining',
+            to_envelope: 'food',
+            amount_cents: amt,
+            billing_month: ui.selectedMonth,
+            entry_date: todayISO(),
+            reason: 'food_cover',
+            client_request_id: createRequestId(),
+            note: 'Перекриття мінусу «Їжа»'
+          });
+          await syncData({ silent: true });
+          showToast('Їжу перекрито ✓');
+        } catch (err) {
+          showToast(err.message || 'Помилка переносу');
+        }
+      });
+    } else if (act === 'open-reconcile-modal') {
+      openReconcileModal();
     } else if (act === 'filter-by-envelope') {
       ui.historyFilter = actEl.dataset.env;
       ui.activeTab = 'history';
@@ -2722,7 +3336,9 @@ window.__hfApp = {
   setMonth: (m) => { ui.selectedMonth = m; renderAll(); },
   openVoiceModal,
   openIncomeModal,
-  openExpenseModal
+  openExpenseModal,
+  openPayBillModal,
+  openReconcileModal
 };
 
 boot();

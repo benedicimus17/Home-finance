@@ -1,4 +1,4 @@
-const CACHE_NAME = 'home-finance-v11';
+const CACHE_NAME = 'home-finance-v12';
 const ASSETS = [
   './',
   './index.html',
@@ -8,11 +8,11 @@ const ASSETS = [
   './apple-touch-icon.png',
   './icon-192.png',
   './icon-512.png',
-  './styles.css?v=11',
+  './styles.css?v=12',
   './accounting.js',
   './parser.js',
   './supabaseClient.js',
-  './app.js?v=11'
+  './app.js?v=12'
 ];
 
 self.addEventListener('install', (event) => {

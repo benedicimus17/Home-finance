@@ -6,7 +6,11 @@ import {
   DEFAULT_ANNUAL_PAYMENTS,
   DEFAULT_BUDGET_RULES,
   DEFAULT_FIXED_PAYMENTS,
+  computeDepositLoans,
+  createRequestId,
+  formatEuroCents,
   fromCents,
+  normalizeEnvelopeKey,
   previewIncomeDistribution,
   toCents
 } from './accounting.js';
@@ -137,7 +141,8 @@ function createInitialLocalState() {
       initial_balance: 0,
       voice_mode: 'keyboard',
       voice_lang: 'uk',
-      budget_rules: JSON.parse(JSON.stringify(DEFAULT_BUDGET_RULES))
+      budget_rules: JSON.parse(JSON.stringify(DEFAULT_BUDGET_RULES)),
+      reconciled_months: {}
     },
     members: [
       { user_id: 'local-user-1', slot: 1, display_name: 'Vlad', income_role: 'primary' },
@@ -148,6 +153,7 @@ function createInitialLocalState() {
     debts,
     annualPayments,
     incomeAllocations: [],
+    envelopeTransfers: [],
     wordRules: [],
     transactions: []
   };
@@ -410,6 +416,7 @@ class DataBackend {
       debts: s.debts,
       annualPayments: s.annualPayments || [],
       incomeAllocations: s.incomeAllocations || [],
+      envelopeTransfers: s.envelopeTransfers || [],
       wordRules: s.wordRules || [],
       transactions: s.transactions || []
     }));
@@ -426,6 +433,7 @@ class DataBackend {
       debts,
       annualPayments,
       incomeAllocations,
+      envelopeTransfers,
       wordRules,
       transactions
     ] = await Promise.all([
@@ -436,6 +444,7 @@ class DataBackend {
       this._restAll('debts?select=*&order=id.asc'),
       this._restAll('annual_payments?select=*&order=id.asc'),
       this._restAll('income_allocations?select=*&order=billing_month.desc,id.desc'),
+      this._restAll('envelope_transfers?select=*&order=entry_date.desc,id.desc'),
       this._restAll('word_envelope_rules?select=*&order=keyword.asc'),
       this._restAll('transactions?select=*&order=entry_date.desc,id.desc')
     ]);
@@ -446,7 +455,8 @@ class DataBackend {
         initial_balance: 0,
         voice_mode: 'keyboard',
         voice_lang: 'uk',
-        budget_rules: DEFAULT_BUDGET_RULES
+        budget_rules: DEFAULT_BUDGET_RULES,
+        reconciled_months: {}
       },
       members: members || [],
       categories: categories || [],
@@ -454,6 +464,7 @@ class DataBackend {
       debts: debts || [],
       annualPayments: annualPayments || [],
       incomeAllocations: incomeAllocations || [],
+      envelopeTransfers: envelopeTransfers || [],
       wordRules: wordRules || [],
       transactions: transactions || []
     };
@@ -499,14 +510,79 @@ class DataBackend {
     return rows?.[0];
   }
 
+  // --- ENVELOPE TRANSFERS (позики з Депозиту, повернення, перенос кінця місяця) ---
+  async createEnvelopeTransfer(payload) {
+    const amountCents = Math.round(Number(payload.amount_cents) || 0);
+    if (!(amountCents > 0)) return null;
+    const reqId = payload.client_request_id || null;
+    const row = {
+      from_envelope: normalizeEnvelopeKey(payload.from_envelope),
+      to_envelope: normalizeEnvelopeKey(payload.to_envelope),
+      amount_cents: amountCents,
+      billing_month: payload.billing_month || String(payload.entry_date || '').slice(0, 7),
+      entry_date: payload.entry_date || new Date().toISOString().slice(0, 10),
+      reason: payload.reason || 'manual',
+      linked_transaction_id: payload.linked_transaction_id || null,
+      client_request_id: reqId,
+      note: payload.note || ''
+    };
+
+    if (this.mode === 'local') {
+      if (!this.localState.envelopeTransfers) this.localState.envelopeTransfers = [];
+      if (reqId) {
+        const dup = this.localState.envelopeTransfers.find((t) => t.client_request_id === reqId);
+        if (dup) return dup;
+      }
+      const created = { id: ++this.localState.nextId, ...row, created_at: new Date().toISOString() };
+      this.localState.envelopeTransfers.unshift(created);
+      this._saveJSON(LOCAL_SANDBOX_KEY, this.localState);
+      return created;
+    }
+
+    try {
+      const rows = await this._rest('envelope_transfers', {
+        method: 'POST',
+        body: row
+      });
+      return rows?.[0] || null;
+    } catch (err) {
+      if (reqId && String(err?.message || '').toLowerCase().includes('duplicate')) {
+        return null;
+      }
+      throw err;
+    }
+  }
+
   // --- TRANSACTIONS & INCOME ALLOCATIONS ---
   async createTransaction(payload) {
     const amountCents = payload.amount_cents != null
       ? Math.round(Number(payload.amount_cents))
       : toCents(payload.amount);
     const amount = fromCents(amountCents);
+    const billingMonth = payload.billing_month || String(payload.entry_date || '').slice(0, 7) || null;
+    const reqId = payload.client_request_id || null;
+    const envKey = payload.kind === 'expense' ? normalizeEnvelopeKey(payload.envelope_key || 'remaining') : null;
 
     if (this.mode === 'local') {
+      // Тест 12: захист від подвійного дотику (ідемпотентність за client_request_id)
+      if (reqId) {
+        const existing = (this.localState.transactions || []).find((t) => t.client_request_id === reqId);
+        if (existing) return existing;
+      }
+      // Розділ 7: той самий рахунок за той самий місяць не можна оплатити двічі
+      if (payload.kind === 'expense' && billingMonth) {
+        const dupBill = (this.localState.transactions || []).some((t) => {
+          if (t.kind !== 'expense') return false;
+          const tm = t.billing_month || String(t.entry_date || '').slice(0, 7);
+          if (tm !== billingMonth) return false;
+          if (payload.recurring_payment_id && t.recurring_payment_id === payload.recurring_payment_id) return true;
+          if (payload.annual_payment_id && t.annual_payment_id === payload.annual_payment_id) return true;
+          if (!payload.recurring_payment_id && payload.debt_id && !t.recurring_payment_id && t.debt_id === payload.debt_id) return true;
+          return false;
+        });
+        if (dupBill) throw new Error('Цей рахунок за цей місяць уже оплачено');
+      }
+
       const tx = {
         id: ++this.localState.nextId,
         kind: payload.kind,
@@ -514,11 +590,13 @@ class DataBackend {
         category_id: payload.category_id || null,
         who_user_id: payload.who_user_id || this.localState.currentUserId,
         entry_date: payload.entry_date,
-        billing_month: payload.billing_month || String(payload.entry_date || '').slice(0, 7) || null,
+        billing_month: billingMonth,
         note: payload.note || '',
-        envelope_key: payload.kind === 'expense' ? (payload.envelope_key || 'remaining') : null,
+        envelope_key: envKey,
         is_unplanned: Boolean(payload.is_unplanned),
         unplanned_urgent: Boolean(payload.unplanned_urgent),
+        is_reconciliation: Boolean(payload.is_reconciliation),
+        client_request_id: reqId,
         paid_from_goal_id: null,
         goal_covered_amount: 0,
         recurring_payment_id: payload.kind === 'expense' ? (payload.recurring_payment_id || null) : null,
@@ -537,48 +615,127 @@ class DataBackend {
       return tx;
     }
 
-    const rows = await this._rest('transactions', {
-      method: 'POST',
-      body: {
-        kind: payload.kind,
-        amount,
-        category_id: payload.category_id || null,
-        who_user_id: payload.who_user_id || null,
-        entry_date: payload.entry_date,
-        billing_month: payload.billing_month || String(payload.entry_date || '').slice(0, 7) || null,
-        note: payload.note || '',
-        envelope_key: payload.kind === 'expense' ? (payload.envelope_key || 'remaining') : null,
-        is_unplanned: Boolean(payload.is_unplanned),
-        unplanned_urgent: Boolean(payload.unplanned_urgent),
-        recurring_payment_id: payload.kind === 'expense' ? (payload.recurring_payment_id || null) : null,
-        debt_id: payload.kind === 'expense' ? (payload.debt_id || null) : null,
-        annual_payment_id: payload.kind === 'expense' ? (payload.annual_payment_id || null) : null
+    try {
+      const rows = await this._rest('transactions', {
+        method: 'POST',
+        body: {
+          kind: payload.kind,
+          amount,
+          category_id: payload.category_id || null,
+          who_user_id: payload.who_user_id || null,
+          entry_date: payload.entry_date,
+          billing_month: billingMonth,
+          note: payload.note || '',
+          envelope_key: envKey,
+          is_unplanned: Boolean(payload.is_unplanned),
+          unplanned_urgent: Boolean(payload.unplanned_urgent),
+          is_reconciliation: Boolean(payload.is_reconciliation),
+          client_request_id: reqId,
+          recurring_payment_id: payload.kind === 'expense' ? (payload.recurring_payment_id || null) : null,
+          debt_id: payload.kind === 'expense' ? (payload.debt_id || null) : null,
+          annual_payment_id: payload.kind === 'expense' ? (payload.annual_payment_id || null) : null
+        }
+      });
+      return rows?.[0];
+    } catch (err) {
+      const msg = String(err?.message || '').toLowerCase();
+      if (reqId && (msg.includes('client_request_id') || msg.includes('duplicate'))) {
+        const existing = await this._rest(`transactions?client_request_id=eq.${encodeURIComponent(reqId)}&limit=1`);
+        if (existing?.[0]) return existing[0];
       }
-    });
-    return rows?.[0];
+      if (msg.includes('unique_recurring_bill') || msg.includes('unique_annual_bill') || msg.includes('unique_debt_bill')) {
+        throw new Error('Цей рахунок за цей місяць уже оплачено');
+      }
+      throw err;
+    }
   }
 
-  async createIncomeWithAllocations({ amountCents, whoUserId, entryDate, billingMonth, note = '', allocations = [] }) {
+  async payBillWithOptionalLoan({
+    amountCents,
+    whoUserId,
+    entryDate,
+    billingMonth,
+    note,
+    envelopeKey,
+    recurringPaymentId = null,
+    debtId = null,
+    annualPaymentId = null,
+    borrowFromDepositCents = 0,
+    clientRequestId = null
+  }) {
+    const reqId = clientRequestId || createRequestId();
+    const tx = await this.createTransaction({
+      kind: 'expense',
+      amount_cents: amountCents,
+      who_user_id: whoUserId,
+      entry_date: entryDate,
+      billing_month: billingMonth,
+      note,
+      envelope_key: envelopeKey,
+      recurring_payment_id: recurringPaymentId,
+      debt_id: debtId,
+      annual_payment_id: annualPaymentId,
+      client_request_id: reqId
+    });
+
+    const borrowCents = Math.max(0, Math.round(Number(borrowFromDepositCents) || 0));
+    if (borrowCents > 0 && tx?.id) {
+      await this.createEnvelopeTransfer({
+        from_envelope: 'deposit',
+        to_envelope: 'fixed',
+        amount_cents: borrowCents,
+        billing_month: billingMonth,
+        entry_date: entryDate,
+        reason: 'deposit_loan',
+        linked_transaction_id: tx.id,
+        client_request_id: `${reqId}-loan`,
+        note: `Позичено з депозиту: ${formatEuroCents(borrowCents)}`
+      });
+    }
+    return tx;
+  }
+
+  async createIncomeWithAllocations({
+    amountCents,
+    whoUserId,
+    entryDate,
+    billingMonth,
+    note = '',
+    allocations = [],
+    existingTransfers = [],
+    isReconciliation = false,
+    clientRequestId = null
+  }) {
+    const reqId = clientRequestId || createRequestId();
+    const bm = billingMonth || String(entryDate).slice(0, 7);
+
     const tx = await this.createTransaction({
       kind: 'income',
       amount_cents: amountCents,
       who_user_id: whoUserId,
       entry_date: entryDate,
-      billing_month: billingMonth || String(entryDate).slice(0, 7),
+      billing_month: bm,
       note: note || 'Дохід',
-      envelope_key: null
+      envelope_key: null,
+      is_reconciliation: Boolean(isReconciliation),
+      client_request_id: reqId
     });
+
+    // Перевіряємо, чи не повернувся дублікат за client_request_id
+    const alreadyHasAllocs = this.mode === 'local'
+      ? (this.localState.incomeAllocations || []).some((a) => a.transaction_id === tx.id)
+      : false;
 
     const allocRows = allocations
       .filter((a) => Math.round(Number(a.amountCents) || 0) > 0)
       .map((a) => ({
         transaction_id: tx.id,
-        billing_month: billingMonth || String(entryDate).slice(0, 7),
-        envelope_key: a.envelopeKey,
+        billing_month: bm,
+        envelope_key: normalizeEnvelopeKey(a.envelopeKey),
         amount_cents: Math.round(Number(a.amountCents))
       }));
 
-    if (allocRows.length > 0) {
+    if (!alreadyHasAllocs && allocRows.length > 0) {
       if (this.mode === 'local') {
         for (const r of allocRows) {
           this.localState.incomeAllocations.push({
@@ -589,9 +746,36 @@ class DataBackend {
         }
         this._saveJSON(LOCAL_SANDBOX_KEY, this.localState);
       } else {
-        await this._rest('income_allocations', {
-          method: 'POST',
-          body: allocRows
+        const existingRows = await this._rest(`income_allocations?transaction_id=eq.${tx.id}&limit=1`);
+        if (!existingRows?.length) {
+          await this._rest('income_allocations', {
+            method: 'POST',
+            body: allocRows
+          });
+        }
+      }
+    }
+
+    // Розділ 5.1: автоповернення позики з Депозиту, щойно прийшла зарплата з «Фіксованими»!
+    const fixedAlloc = allocRows.find((a) => a.envelope_key === 'fixed');
+    if (fixedAlloc && fixedAlloc.amount_cents > 0) {
+      const transfersList = this.mode === 'local'
+        ? (this.localState.envelopeTransfers || [])
+        : existingTransfers;
+      const loans = computeDepositLoans(transfersList);
+      const owed = loans.byMonth[bm] || loans.totalOutstandingCents;
+      const repayCents = Math.min(fixedAlloc.amount_cents, owed);
+      if (repayCents > 0) {
+        await this.createEnvelopeTransfer({
+          from_envelope: 'fixed',
+          to_envelope: 'deposit',
+          amount_cents: repayCents,
+          billing_month: bm,
+          entry_date: entryDate,
+          reason: 'deposit_repay',
+          linked_transaction_id: tx.id,
+          client_request_id: `${reqId}-repay`,
+          note: `Повернено в депозит: ${formatEuroCents(repayCents)}`
         });
       }
     }
@@ -661,6 +845,8 @@ class DataBackend {
         this.localState.transactions.splice(idx, 1);
         this.localState.incomeAllocations = (this.localState.incomeAllocations || [])
           .filter((a) => a.transaction_id !== id);
+        this.localState.envelopeTransfers = (this.localState.envelopeTransfers || [])
+          .filter((tr) => tr.linked_transaction_id !== id);
         this._saveJSON(LOCAL_SANDBOX_KEY, this.localState);
       }
       return;

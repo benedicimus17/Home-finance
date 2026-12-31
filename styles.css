@@ -44,6 +44,7 @@
   --env-fuel: #C78338;
   --env-annual: #7F687E;
   --env-reserve: #2F7068;
+  --env-travel: #4E6E91;
 
   /* Active status token defaults (updated dynamically by JS) */
   --accent-hero: var(--status-green-hero);
@@ -329,7 +330,7 @@ a:focus-visible {
   position: relative;
   background: var(--hero-bg);
   color: var(--hero-ink);
-  padding-bottom: 36px;
+  padding-bottom: 28px;
   overflow: hidden;
   flex-shrink: 0;
 }
@@ -358,6 +359,10 @@ a:focus-visible {
 }
 .hero-aura.status-red {
   background: radial-gradient(circle, #E05A4F 0%, #48211E 65%, transparent 100%);
+}
+.hero-aura.status-waiting {
+  background: radial-gradient(circle, #B0A79C 0%, #3A332D 65%, transparent 100%);
+  opacity: 0.20;
 }
 
 @keyframes auraBreathe {
@@ -486,6 +491,12 @@ a:focus-visible {
 .hero-number.status-red .hero-dec {
   color: var(--status-red-cents);
 }
+.hero-number.status-waiting {
+  color: var(--hero-ink);
+}
+.hero-number.status-waiting .hero-dec {
+  color: var(--hero-cents);
+}
 
 /* Strictly 1 line under hero figure (Refinement #4: state word + per day) */
 .hero-pace-line {
@@ -504,6 +515,9 @@ a:focus-visible {
 .hero-pace-line.status-red {
   color: var(--status-red-hero);
 }
+.hero-pace-line.status-waiting {
+  color: var(--hero-cents);
+}
 
 /* --- OAT-PARCHMENT SHEET --- */
 .oat-sheet {
@@ -513,7 +527,7 @@ a:focus-visible {
   color: var(--oat-ink);
   border-radius: var(--radius-sheet) var(--radius-sheet) 0 0;
   margin-top: -16px;
-  padding: 16px 18px 14px;
+  padding: 14px 18px 12px;
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -523,7 +537,7 @@ a:focus-visible {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 8px;
+  margin-bottom: 6px;
 }
 
 .sheet-title {
@@ -543,11 +557,11 @@ a:focus-visible {
   cursor: pointer;
 }
 
-/* 5 Striped Envelope Rows (compact to fit 375x812 with zero scrolling!) */
+/* 6 Striped Envelope Rows (compact to fit 375x812 with zero scrolling!) */
 .env-list {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .env-row {
@@ -558,8 +572,8 @@ a:focus-visible {
 }
 
 .env-row-icon {
-  width: 32px;
-  height: 32px;
+  width: 30px;
+  height: 30px;
   border-radius: 999px;
   display: flex;
   align-items: center;
@@ -643,7 +657,7 @@ a:focus-visible {
 .sheet-divider {
   height: 1px;
   background: var(--oat-border);
-  margin: 12px 0;
+  margin: 10px 0;
 }
 
 /* Nearest / Overdue payment row — NEVER truncate (Refinement #1!) */
