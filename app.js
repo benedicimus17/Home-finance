@@ -526,7 +526,16 @@ async function boot() {
   hydrateStaticIcons();
   readLaunchActionFromURL();
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js').catch(() => {});
+    const hadController = Boolean(navigator.serviceWorker.controller);
+    let swReloading = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || swReloading) return;
+      swReloading = true;
+      window.location.reload();
+    });
+    navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' })
+      .then((reg) => reg.update().catch(() => {}))
+      .catch(() => {});
   }
   bindGlobalEvents();
 
@@ -1236,7 +1245,7 @@ function renderSettingsView(fin) {
             ${backend.mode === 'cloud'
               ? `<button type="button" class="btn btn-sand btn-sm btn-block" data-action="open-password-modal">Змінити пароль входу</button>`
               : ''}
-            <div class="sub-stat" style="text-align:center;">Версія v10</div>
+            <button type="button" class="btn btn-sand btn-sm btn-block" data-action="force-app-update">Оновити версію (v11)</button>
           </div>
         </div>
 
@@ -2595,6 +2604,21 @@ function bindGlobalEvents() {
       downloadCSV();
     } else if (act === 'sync-now') {
       await syncData({ silent: false });
+    } else if (act === 'force-app-update') {
+      showToast('Оновлюю застосунок...');
+      try {
+        if ('caches' in window) {
+          const keys = await caches.keys();
+          await Promise.all(keys.map((k) => caches.delete(k)));
+        }
+        if ('serviceWorker' in navigator) {
+          const regs = await navigator.serviceWorker.getRegistrations();
+          await Promise.all(regs.map((r) => r.unregister()));
+        }
+      } catch { /* ignore */ }
+      const url = new URL(window.location.href);
+      url.searchParams.set('u', String(Date.now()));
+      window.location.replace(url.toString());
     } else if (act === 'set-voice-lang') {
       const val = actEl.dataset.val;
       localStorage.setItem('hf_voice_lang', val);

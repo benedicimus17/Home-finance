@@ -1,4 +1,4 @@
-const CACHE_NAME = 'home-finance-v10';
+const CACHE_NAME = 'home-finance-v11';
 const ASSETS = [
   './',
   './index.html',
@@ -8,16 +8,18 @@ const ASSETS = [
   './apple-touch-icon.png',
   './icon-192.png',
   './icon-512.png',
-  './styles.css?v=10',
+  './styles.css?v=11',
   './accounting.js',
   './parser.js',
   './supabaseClient.js',
-  './app.js?v=10'
+  './app.js?v=11'
 ];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(ASSETS))
+    caches.open(CACHE_NAME).then((cache) =>
+      Promise.all(ASSETS.map((url) => cache.add(new Request(url, { cache: 'reload' }))))
+    )
   );
   self.skipWaiting();
 });
@@ -37,8 +39,11 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET' || url.hostname.includes('supabase.co')) {
     return;
   }
+  const fetchReq = event.request.mode === 'navigate'
+    ? fetch(event.request, { cache: 'no-store' })
+    : fetch(event.request, { cache: 'no-cache' });
   event.respondWith(
-    fetch(event.request)
+    fetchReq
       .then((res) => {
         const copy = res.clone();
         caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
