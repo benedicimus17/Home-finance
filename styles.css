@@ -1538,6 +1538,13 @@ a:focus-visible {
   text-align: left;
 }
 
+.lock-version {
+  font-size: 11px;
+  color: var(--hero-muted);
+  margin-top: 2px;
+  letter-spacing: 0.04em;
+}
+
 .faceid-badge {
   width: 64px;
   height: 64px;

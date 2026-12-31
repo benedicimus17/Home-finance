@@ -247,9 +247,10 @@ async function copyTextToClipboard(text) {
 
 // --- ВХІД (Vlad / Masha) ТА FACE ID / TOUCH ID (WebAuthn Platform Lock) ---
 const BIOMETRIC_KEY = 'hf_biometric_lock_v1';
-const BIOMETRIC_UNLOCKED_KEY = 'hf_biometric_unlocked_v1';
-const BIOMETRIC_GRACE_MS = 30000;
-let lastHiddenAt = 0;
+const BIOMETRIC_DISABLED_KEY = 'hf_biometric_disabled_v1';
+const BIOMETRIC_PROMPT_GRACE_MS = 1500;
+let unlockedThisLaunch = false;
+let lastUnlockAt = 0;
 let biometricPromptInFlight = false;
 
 function getValidRpId() {
@@ -315,10 +316,34 @@ function isBiometricAvailable() {
   return Boolean(window.isSecureContext && window.PublicKeyCredential && navigator.credentials);
 }
 
+function isBiometricDisabledForCurrentUser() {
+  const user = backend.getCurrentUser();
+  if (!user?.id) return false;
+  try {
+    return localStorage.getItem(BIOMETRIC_DISABLED_KEY) === user.id;
+  } catch {
+    return false;
+  }
+}
+
+function setBiometricDisabledForUser(userId, disabled) {
+  try {
+    if (disabled && userId) localStorage.setItem(BIOMETRIC_DISABLED_KEY, userId);
+    else localStorage.removeItem(BIOMETRIC_DISABLED_KEY);
+  } catch { /* ignore */ }
+}
+
 function isBiometricEnabledForCurrentUser() {
   const cfg = getBiometricConfig();
   const user = backend.getCurrentUser();
   return Boolean(cfg?.enabled && cfg.credentialId && user?.id && cfg.userId === user.id);
+}
+
+function shouldEnforceBiometricGate() {
+  if (!backend.isAuthenticated()) return false;
+  if (isBiometricEnabledForCurrentUser()) return true;
+  if (backend.mode === 'cloud' && !isBiometricDisabledForCurrentUser()) return true;
+  return false;
 }
 
 async function enableBiometricLock({ onErrorElId = null, onSuccess = null } = {}) {
@@ -340,6 +365,7 @@ async function enableBiometricLock({ onErrorElId = null, onSuccess = null } = {}
   const label = me?.display_name || user.email || 'Користувач';
   const rpId = getValidRpId();
 
+  biometricPromptInFlight = true;
   try {
     const challenge = crypto.getRandomValues(new Uint8Array(32));
     const userIdBytes = new TextEncoder().encode(user.id);
@@ -368,13 +394,15 @@ async function enableBiometricLock({ onErrorElId = null, onSuccess = null } = {}
       }
     });
     if (!cred?.rawId) throw new Error('Не вдалося створити ключ Face ID');
+    setBiometricDisabledForUser(user.id, false);
     saveBiometricConfig({
       enabled: true,
       credentialId: bytesToBase64Url(cred.rawId),
       userId: user.id,
       label
     });
-    sessionStorage.setItem(BIOMETRIC_UNLOCKED_KEY, '1');
+    unlockedThisLaunch = true;
+    lastUnlockAt = Date.now();
     showToast('Face ID увімкнено ✓');
     if (onSuccess) onSuccess();
     else renderAll();
@@ -386,10 +414,14 @@ async function enableBiometricLock({ onErrorElId = null, onSuccess = null } = {}
     } else {
       showToast(msg);
     }
+  } finally {
+    biometricPromptInFlight = false;
   }
 }
 
 function disableBiometricLock() {
+  const user = backend.getCurrentUser();
+  setBiometricDisabledForUser(user?.id, true);
   clearBiometricConfig();
   showToast('Face ID вимкнено');
   renderAll();
@@ -457,7 +489,8 @@ async function unlockWithBiometric({ silentCancel = false } = {}) {
     if (rpId) publicKey.rpId = rpId;
     const assertion = await navigator.credentials.get({ publicKey });
     if (!assertion) throw new Error('Підтвердження не пройдено');
-    sessionStorage.setItem(BIOMETRIC_UNLOCKED_KEY, '1');
+    unlockedThisLaunch = true;
+    lastUnlockAt = Date.now();
     hideBiometricLockScreen();
     showAppShell();
     consumeLaunchAction();
@@ -493,15 +526,21 @@ async function boot() {
     ui.data = cached;
   }
 
-  const needsBioLock = isBiometricEnabledForCurrentUser() && sessionStorage.getItem(BIOMETRIC_UNLOCKED_KEY) !== '1';
-  if (needsBioLock) {
+  // На кожному новому відкритті PWA (unlockedThisLaunch === false) блокуємо екран без винятків
+  if (!unlockedThisLaunch && isBiometricEnabledForCurrentUser()) {
     showBiometricLockScreen();
-    // Пробуємо одразу запустити сканер Face ID; якщо iOS вимагає дотик — кнопка лишається готовою
     unlockWithBiometric({ silentCancel: true });
     await syncData({ silent: true, keepHidden: true });
     return;
   }
 
+  if (!unlockedThisLaunch && backend.mode === 'cloud' && !isBiometricDisabledForCurrentUser()) {
+    showBiometricSetupScreen();
+    await syncData({ silent: true, keepHidden: true });
+    return;
+  }
+
+  unlockedThisLaunch = true;
   showAppShell();
   if (cached) renderAll();
   await syncData({ silent: Boolean(cached) });
@@ -1183,6 +1222,7 @@ function renderSettingsView(fin) {
             ${backend.mode === 'cloud'
               ? `<button type="button" class="btn btn-sand btn-sm btn-block" data-action="open-password-modal">Змінити пароль входу</button>`
               : ''}
+            <div class="sub-stat" style="text-align:center;">Версія v9</div>
           </div>
         </div>
 
@@ -2316,13 +2356,18 @@ function bindGlobalEvents() {
 
     try {
       await backend.signIn(email, password);
+      const user = backend.getCurrentUser();
+      if (wantFaceId) setBiometricDisabledForUser(user?.id, false);
+      else setBiometricDisabledForUser(user?.id, true);
+
       if (wantFaceId && isBiometricAvailable() && !isBiometricEnabledForCurrentUser()) {
-        sessionStorage.removeItem(BIOMETRIC_UNLOCKED_KEY);
+        unlockedThisLaunch = false;
         showBiometricSetupScreen();
         await syncData({ silent: true, keepHidden: true });
         return;
       }
-      sessionStorage.setItem(BIOMETRIC_UNLOCKED_KEY, '1');
+      unlockedThisLaunch = true;
+      lastUnlockAt = Date.now();
       showAppShell();
       await syncData({ silent: true });
       showToast('Успішний вхід ✓');
@@ -2336,20 +2381,43 @@ function bindGlobalEvents() {
     }
   });
 
+  const lockIfRequiredNow = ({ autoScan = false } = {}) => {
+    if (!backend.isAuthenticated() || biometricPromptInFlight) return;
+    if (Date.now() - lastUnlockAt < BIOMETRIC_PROMPT_GRACE_MS) return;
+    if (!shouldEnforceBiometricGate()) return;
+    unlockedThisLaunch = false;
+    if (isBiometricEnabledForCurrentUser()) {
+      showBiometricLockScreen();
+      if (autoScan) unlockWithBiometric({ silentCancel: true });
+    } else if (backend.mode === 'cloud' && !isBiometricDisabledForCurrentUser()) {
+      showBiometricSetupScreen();
+    }
+  };
+
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') {
-      lastHiddenAt = Date.now();
+      // Одразу ховаємо баланс (і в перемикачі програм iPhone), щойно застосунок іде у фон
+      lockIfRequiredNow({ autoScan: false });
       return;
     }
     if (document.visibilityState === 'visible' && backend.isAuthenticated()) {
-      if (isBiometricEnabledForCurrentUser() && lastHiddenAt && Date.now() - lastHiddenAt >= BIOMETRIC_GRACE_MS) {
-        sessionStorage.removeItem(BIOMETRIC_UNLOCKED_KEY);
+      if (!unlockedThisLaunch && isBiometricEnabledForCurrentUser()) {
         showBiometricLockScreen();
         unlockWithBiometric({ silentCancel: true });
-        if (backend.mode === 'cloud') syncData({ silent: true, keepHidden: true });
-        return;
+      } else if (!unlockedThisLaunch && backend.mode === 'cloud' && !isBiometricDisabledForCurrentUser()) {
+        showBiometricSetupScreen();
       }
-      if (backend.mode === 'cloud') syncData({ silent: true });
+      if (backend.mode === 'cloud') syncData({ silent: true, keepHidden: !unlockedThisLaunch });
+    }
+  });
+
+  window.addEventListener('pagehide', () => {
+    lockIfRequiredNow({ autoScan: false });
+  });
+
+  window.addEventListener('pageshow', (e) => {
+    if (e.persisted && backend.isAuthenticated() && shouldEnforceBiometricGate()) {
+      lockIfRequiredNow({ autoScan: true });
     }
   });
 
@@ -2431,7 +2499,8 @@ function bindGlobalEvents() {
       document.getElementById('login-password').focus();
     } else if (act === 'enter-local-mode') {
       backend.enterLocalMode(1);
-      sessionStorage.setItem(BIOMETRIC_UNLOCKED_KEY, '1');
+      unlockedThisLaunch = true;
+      lastUnlockAt = Date.now();
       showAppShell();
       await syncData({ silent: true });
       consumeLaunchAction();
@@ -2559,7 +2628,8 @@ function bindGlobalEvents() {
         }
       });
     } else if (act === 'skip-biometric-setup') {
-      sessionStorage.setItem(BIOMETRIC_UNLOCKED_KEY, '1');
+      unlockedThisLaunch = true;
+      lastUnlockAt = Date.now();
       hideBiometricSetupScreen();
       showAppShell();
       consumeLaunchAction();
@@ -2568,7 +2638,7 @@ function bindGlobalEvents() {
     } else if (act === 'biometric-unlock') {
       await unlockWithBiometric({ silentCancel: false });
     } else if (act === 'biometric-fallback-login') {
-      sessionStorage.removeItem(BIOMETRIC_UNLOCKED_KEY);
+      unlockedThisLaunch = false;
       hideBiometricSetupScreen();
       hideBiometricLockScreen();
       await backend.signOut();
@@ -2576,7 +2646,7 @@ function bindGlobalEvents() {
     } else if (act === 'open-password-modal') {
       openPasswordModal();
     } else if (act === 'logout') {
-      sessionStorage.removeItem(BIOMETRIC_UNLOCKED_KEY);
+      unlockedThisLaunch = false;
       hideBiometricSetupScreen();
       hideBiometricLockScreen();
       await backend.signOut();
