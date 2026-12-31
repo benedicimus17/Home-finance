@@ -250,6 +250,22 @@ const BIOMETRIC_KEY = 'hf_biometric_lock_v1';
 const BIOMETRIC_UNLOCKED_KEY = 'hf_biometric_unlocked_v1';
 const BIOMETRIC_GRACE_MS = 30000;
 let lastHiddenAt = 0;
+let biometricPromptInFlight = false;
+
+function getValidRpId() {
+  const host = String(window.location.hostname || '').trim();
+  if (!host || /^(\d+\.){3}\d+$/.test(host) || host.includes(':')) return undefined;
+  return host;
+}
+
+function formatBiometricError(err) {
+  if (!err) return 'Невідома помилка Face ID';
+  if (err.name === 'NotAllowedError') return 'Скасовано — спробуйте ще раз або увійдіть паролем';
+  if (err.name === 'InvalidStateError') return 'Face ID уже прив’язано до цього пристрою';
+  if (err.name === 'NotSupportedError') return 'Цей пристрій або браузер не підтримує Face ID';
+  if (err.name === 'SecurityError') return `Помилка безпеки (${err.message || 'потрібен HTTPS'})`;
+  return err.name ? `${err.name}: ${err.message || ''}`.trim() : (err.message || 'Помилка Face ID');
+}
 
 function normalizeLoginEmail(raw) {
   const v = String(raw || '').trim().toLowerCase();
@@ -305,23 +321,34 @@ function isBiometricEnabledForCurrentUser() {
   return Boolean(cfg?.enabled && cfg.credentialId && user?.id && cfg.userId === user.id);
 }
 
-async function enableBiometricLock() {
+async function enableBiometricLock({ onErrorElId = null, onSuccess = null } = {}) {
+  const errEl = onErrorElId ? document.getElementById(onErrorElId) : null;
+  if (errEl) errEl.classList.add('hidden');
   if (!isBiometricAvailable()) {
-    showToast('Face ID недоступний у цьому браузері або без HTTPS');
+    const msg = 'Face ID недоступний у цьому браузері або без HTTPS';
+    if (errEl) {
+      errEl.textContent = msg;
+      errEl.classList.remove('hidden');
+    } else {
+      showToast(msg);
+    }
     return;
   }
   const user = backend.getCurrentUser();
   const me = getCurrentMember();
   if (!user?.id) return;
   const label = me?.display_name || user.email || 'Користувач';
+  const rpId = getValidRpId();
 
   try {
     const challenge = crypto.getRandomValues(new Uint8Array(32));
     const userIdBytes = new TextEncoder().encode(user.id);
+    const rp = rpId ? { name: 'Наш Бюджет', id: rpId } : { name: 'Наш Бюджет' };
+    // Важливо: викликаємо credentials.create ДО будь-якого await, щоб iOS не скидав жест користувача
     const cred = await navigator.credentials.create({
       publicKey: {
         challenge,
-        rp: { name: 'Наш Бюджет', id: window.location.hostname },
+        rp,
         user: {
           id: userIdBytes,
           name: user.email || label,
@@ -349,12 +376,15 @@ async function enableBiometricLock() {
     });
     sessionStorage.setItem(BIOMETRIC_UNLOCKED_KEY, '1');
     showToast('Face ID увімкнено ✓');
-    renderAll();
+    if (onSuccess) onSuccess();
+    else renderAll();
   } catch (err) {
-    if (err?.name === 'NotAllowedError') {
-      showToast('Скасовано користувачем');
+    const msg = formatBiometricError(err);
+    if (errEl) {
+      errEl.textContent = msg;
+      errEl.classList.remove('hidden');
     } else {
-      showToast(err?.message || 'Не вдалося увімкнути Face ID');
+      showToast(msg);
     }
   }
 }
@@ -363,6 +393,25 @@ function disableBiometricLock() {
   clearBiometricConfig();
   showToast('Face ID вимкнено');
   renderAll();
+}
+
+function hideBiometricSetupScreen() {
+  document.getElementById('biometric-setup-screen')?.classList.add('hidden');
+  document.getElementById('setup-bio-error')?.classList.add('hidden');
+}
+
+function showBiometricSetupScreen() {
+  const me = getCurrentMember();
+  const labelEl = document.getElementById('setup-bio-label');
+  if (labelEl) {
+    const name = me?.display_name ? `${me.display_name}, н` : 'Н';
+    labelEl.textContent = `${name}атисніть один раз — далі застосунок сам скануватиме Face ID при вході`;
+  }
+  document.getElementById('setup-bio-error')?.classList.add('hidden');
+  document.getElementById('auth-screen')?.classList.add('hidden');
+  document.getElementById('app-shell')?.classList.add('hidden');
+  document.getElementById('biometric-lock-screen')?.classList.add('hidden');
+  document.getElementById('biometric-setup-screen')?.classList.remove('hidden');
 }
 
 function hideBiometricLockScreen() {
@@ -379,43 +428,49 @@ function showBiometricLockScreen() {
   document.getElementById('lock-error')?.classList.add('hidden');
   document.getElementById('auth-screen')?.classList.add('hidden');
   document.getElementById('app-shell')?.classList.add('hidden');
+  document.getElementById('biometric-setup-screen')?.classList.add('hidden');
   document.getElementById('biometric-lock-screen')?.classList.remove('hidden');
 }
 
-async function unlockWithBiometric() {
+async function unlockWithBiometric({ silentCancel = false } = {}) {
+  if (biometricPromptInFlight) return;
   const errEl = document.getElementById('lock-error');
-  if (errEl) errEl.classList.add('hidden');
+  if (errEl && !silentCancel) errEl.classList.add('hidden');
   const cfg = getBiometricConfig();
   if (!cfg?.credentialId || !isBiometricAvailable()) {
-    if (errEl) {
+    if (errEl && !silentCancel) {
       errEl.textContent = 'Face ID недоступний — увійдіть паролем';
       errEl.classList.remove('hidden');
     }
     return;
   }
+  biometricPromptInFlight = true;
   try {
     const challenge = crypto.getRandomValues(new Uint8Array(32));
-    const assertion = await navigator.credentials.get({
-      publicKey: {
-        challenge,
-        rpId: window.location.hostname,
-        allowCredentials: [{ id: base64UrlToBytes(cfg.credentialId), type: 'public-key' }],
-        userVerification: 'required',
-        timeout: 60000
-      }
-    });
+    const rpId = getValidRpId();
+    const publicKey = {
+      challenge,
+      allowCredentials: [{ id: base64UrlToBytes(cfg.credentialId), type: 'public-key' }],
+      userVerification: 'required',
+      timeout: 60000
+    };
+    if (rpId) publicKey.rpId = rpId;
+    const assertion = await navigator.credentials.get({ publicKey });
     if (!assertion) throw new Error('Підтвердження не пройдено');
     sessionStorage.setItem(BIOMETRIC_UNLOCKED_KEY, '1');
     hideBiometricLockScreen();
     showAppShell();
     consumeLaunchAction();
   } catch (err) {
+    if (silentCancel && (err?.name === 'NotAllowedError' || err?.name === 'AbortError' || err?.name === 'SecurityError')) {
+      return;
+    }
     if (errEl) {
-      errEl.textContent = err?.name === 'NotAllowedError'
-        ? 'Скасовано — спробуйте ще раз або увійдіть паролем'
-        : (err?.message || 'Не вдалося розблокувати через Face ID');
+      errEl.textContent = formatBiometricError(err);
       errEl.classList.remove('hidden');
     }
+  } finally {
+    biometricPromptInFlight = false;
   }
 }
 
@@ -441,6 +496,8 @@ async function boot() {
   const needsBioLock = isBiometricEnabledForCurrentUser() && sessionStorage.getItem(BIOMETRIC_UNLOCKED_KEY) !== '1';
   if (needsBioLock) {
     showBiometricLockScreen();
+    // Пробуємо одразу запустити сканер Face ID; якщо iOS вимагає дотик — кнопка лишається готовою
+    unlockWithBiometric({ silentCancel: true });
     await syncData({ silent: true, keepHidden: true });
     return;
   }
@@ -452,12 +509,14 @@ async function boot() {
 }
 
 function showAuthScreen() {
+  hideBiometricSetupScreen();
   hideBiometricLockScreen();
   document.getElementById('auth-screen').classList.remove('hidden');
   document.getElementById('app-shell').classList.add('hidden');
 }
 
 function showAppShell() {
+  hideBiometricSetupScreen();
   hideBiometricLockScreen();
   document.getElementById('auth-screen').classList.add('hidden');
   document.getElementById('app-shell').classList.remove('hidden');
@@ -1115,6 +1174,7 @@ function renderSettingsView(fin) {
         <div class="info-card">
           <h2 class="sheet-title" style="margin-bottom:8px;">Вхід і безпека</h2>
           <div class="list-stack">
+            <div id="settings-bio-error" class="form-error hidden"></div>
             ${isBiometricEnabledForCurrentUser()
               ? `<div class="sub-stat">Face ID / Touch ID увімкнено для цього пристрою.</div>
                  <button type="button" class="btn btn-sand btn-sm btn-block" data-action="disable-biometric">Вимкнути Face ID</button>`
@@ -2247,6 +2307,7 @@ function bindGlobalEvents() {
     e.preventDefault();
     const email = normalizeLoginEmail(document.getElementById('login-email').value);
     const password = document.getElementById('login-password').value;
+    const wantFaceId = Boolean(document.getElementById('login-enable-faceid')?.checked);
     const errBox = document.getElementById('login-error');
     const btn = document.getElementById('login-submit-btn');
     errBox.classList.add('hidden');
@@ -2255,6 +2316,12 @@ function bindGlobalEvents() {
 
     try {
       await backend.signIn(email, password);
+      if (wantFaceId && isBiometricAvailable() && !isBiometricEnabledForCurrentUser()) {
+        sessionStorage.removeItem(BIOMETRIC_UNLOCKED_KEY);
+        showBiometricSetupScreen();
+        await syncData({ silent: true, keepHidden: true });
+        return;
+      }
       sessionStorage.setItem(BIOMETRIC_UNLOCKED_KEY, '1');
       showAppShell();
       await syncData({ silent: true });
@@ -2278,6 +2345,7 @@ function bindGlobalEvents() {
       if (isBiometricEnabledForCurrentUser() && lastHiddenAt && Date.now() - lastHiddenAt >= BIOMETRIC_GRACE_MS) {
         sessionStorage.removeItem(BIOMETRIC_UNLOCKED_KEY);
         showBiometricLockScreen();
+        unlockWithBiometric({ silentCancel: true });
         if (backend.mode === 'cloud') syncData({ silent: true, keepHidden: true });
         return;
       }
@@ -2480,13 +2548,28 @@ function bindGlobalEvents() {
         async () => { backend.resetLocalState(); }
       );
     } else if (act === 'enable-biometric') {
-      await enableBiometricLock();
+      await enableBiometricLock({ onErrorElId: 'settings-bio-error' });
+    } else if (act === 'activate-biometric-setup') {
+      await enableBiometricLock({
+        onErrorElId: 'setup-bio-error',
+        onSuccess: () => {
+          hideBiometricSetupScreen();
+          showAppShell();
+          consumeLaunchAction();
+        }
+      });
+    } else if (act === 'skip-biometric-setup') {
+      sessionStorage.setItem(BIOMETRIC_UNLOCKED_KEY, '1');
+      hideBiometricSetupScreen();
+      showAppShell();
+      consumeLaunchAction();
     } else if (act === 'disable-biometric') {
       disableBiometricLock();
     } else if (act === 'biometric-unlock') {
-      await unlockWithBiometric();
+      await unlockWithBiometric({ silentCancel: false });
     } else if (act === 'biometric-fallback-login') {
       sessionStorage.removeItem(BIOMETRIC_UNLOCKED_KEY);
+      hideBiometricSetupScreen();
       hideBiometricLockScreen();
       await backend.signOut();
       showAuthScreen();
@@ -2494,6 +2577,7 @@ function bindGlobalEvents() {
       openPasswordModal();
     } else if (act === 'logout') {
       sessionStorage.removeItem(BIOMETRIC_UNLOCKED_KEY);
+      hideBiometricSetupScreen();
       hideBiometricLockScreen();
       await backend.signOut();
       showAuthScreen();
